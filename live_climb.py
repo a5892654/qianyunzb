@@ -35,6 +35,9 @@ WIND_COLORS = {"tail": (198, 214, 190), "head": (232, 188, 168), "gusty": (216, 
                "storm": (180, 198, 210), "blizzard": (232, 240, 244)}
 ICON_SIZE = 18
 GIFT_ROW_H = 22
+THRUST_GROW = 0.22
+THRUST_IGNITE = 0.46
+THRUST_TAIL = 0.9
 
 
 @lru_cache(maxsize=12)
@@ -54,6 +57,15 @@ def _text(draw, pos, text, size, color=PALE, anchor="lt"):
 
 def _paste(frame, image, x, y):
     frame.paste(image, (round(x), round(y)), image)
+
+
+@lru_cache(maxsize=8)
+def _radial_glow(color, radius):
+    mask = Image.radial_gradient("L").resize((radius * 2, radius * 2), Image.Resampling.BILINEAR)
+    mask = ImageOps.invert(mask).point([round(255 * (value / 255) ** 1.15) for value in range(256)])
+    layer = Image.new("RGBA", mask.size, (*color, 255))
+    layer.putalpha(mask)
+    return layer
 
 
 @lru_cache(maxsize=8)
@@ -790,9 +802,9 @@ class ClimbScene:
         if state["standing"] is not None:
             draw.ellipse((x - 62, y - 8, x + 58, y + 7), fill=(78, 67, 50))
         if state["rocket"]:
-            self._thruster_flames(draw, state, x, y, state["rocket"], big=True)
+            self._thruster_flames(frame, draw, state, x, y, state["rocket"], big=True)
         elif state["nitro"]:
-            self._thruster_flames(draw, state, x, y, state["nitro"])
+            self._thruster_flames(frame, draw, state, x, y, state["nitro"])
         _paste(frame, sprite, x - sprite.width * (0.52 if facing == 1 else 0.48), y - sprite.height + bob)
         cold = clamp((4 - state["temperature_c"]) / 15, 0, 1)
         age = state["clock"] % 1.82
@@ -852,24 +864,114 @@ class ClimbScene:
                 draw.ellipse((px - 6, py - 3, px + 6, py + 3), fill=(181, 198, 185))
                 draw.polygon([(px - 3, py), (px - 10, py - 4), (px - 10, py + 4)], fill=(155, 171, 159))
 
-    def _thruster_flames(self, draw, state, x, y, remaining, big=False):
-        clock = state["clock"]
-        strength = clamp(remaining / (ROCKET_BURN if big else NITRO_BURN), 0.15, 1)
-        scale = 1.5 if big else 1.0
+    def _thruster_flames(self, frame, draw, state, x, y, remaining, big=False):
+        total = ROCKET_BURN if big else NITRO_BURN
+        elapsed = max(0.0, total - remaining)
+        clock, facing = state["clock"], state["facing"]
+        scale = 1.58 if big else 1.0
+        grow = clamp(elapsed / THRUST_GROW, 0, 1)
+        tail = clamp(remaining / THRUST_TAIL, 0.15, 1.0)
+        power = grow * (0.45 + 0.55 * tail)
+        flicker = 0.84 + 0.16 * math.sin(clock * 23.3)
+        if big:
+            outer, mid, soft, core, spark = (104, 158, 202), ICE, (198, 230, 248), (250, 252, 244), (240, 248, 255)
+        else:
+            outer, mid, soft, core, spark = (229, 124, 92), CORAL, (252, 198, 138), (255, 242, 205), (255, 224, 168)
+        for color, radius, boost in ((outer, 92 if big else 72, 1.15), (core, 38 if big else 30, 0.6)):
+            glow = _radial_glow(color, radius)
+            level = clamp(power * flicker * boost * (1.2 if big else 1.0), 0, 1)
+            mask = glow.getchannel("A").point(lambda value, k=level: round(value * k))
+            frame.paste(glow, (round(x - glow.width / 2), round(y + 8 - glow.height / 2)), mask)
+        if big:
+            left, top = round(x - 214), round(y - 152)
+            layer = Image.new("RGBA", (428, 448), (0, 0, 0, 0))
+        else:
+            left, top = round(x - 150), round(y - 92)
+            layer = Image.new("RGBA", (300, 344), (0, 0, 0, 0))
+        fx = ImageDraw.Draw(layer)
+        nx, ny = x - left, y - top + 3
+        if elapsed < THRUST_IGNITE:
+            self._ignition_burst(fx, nx, ny, elapsed / THRUST_IGNITE, outer, core, scale)
+        self._thruster_smoke(fx, clock, nx, ny, power, scale, big)
+        self._thruster_sparks(fx, clock, nx, ny, power, scale, facing, spark, big)
+        frame.paste(layer, (left, top), layer)
+        span = 40 * scale
+        reach = (66 if big else 64) * scale * (0.5 + 0.5 * tail) * grow * flicker
+        peak_x = x + math.sin(clock * 17) * 3 - facing * 4
+        draw.polygon([(x - span, y + 4), (x - span * 0.6, y + 4 + reach * 0.42),
+                      (x - span * 0.2, y + 4 + reach * 0.8), (peak_x, y + 4 + reach),
+                      (x + span * 0.32, y + 4 + reach * 0.78), (x + span * 0.68, y + 4 + reach * 0.36),
+                      (x + span, y + 4)], fill=outer)
         for index in range(5):
-            sway = math.sin(clock * 21 + index * 1.7) * 4
-            start = x - 26 + index * 12
-            length = (24 + (index % 3) * 13) * (0.55 + strength * 0.55) * scale
-            tip = start + 3 + sway
-            draw.polygon([(start - 6, y + 2), (tip, y + length), (start + 7, y + 2)], fill=ICE if big else CORAL)
-            draw.polygon([(start - 2, y + 2), (tip, y + length * 0.62), (start + 3, y + 2)], fill=(255, 236, 190))
+            born = clamp((elapsed - index * 0.03) / THRUST_GROW, 0, 1)
+            sway = math.sin(clock * 22 + index * 1.9) * 3.6 + math.sin(clock * 41 + index * 0.8) * 1.6
+            start = x + (index * 15 - 30) * scale
+            length = (30 + (index % 3) * 16) * scale * (0.55 + 0.45 * tail) * born * flicker
+            tip_x = start + 3 + sway - facing * 6 * born
+            base = 7.2 * scale
+            draw.polygon([(start - base, y + 4), (tip_x, y + 4 + length), (start + base, y + 4)],
+                         fill=mid)
+            draw.polygon([(start - base * 0.66, y + 4), (tip_x + sway * 0.35, y + 4 + length * 0.66),
+                          (start + base * 0.66, y + 4)], fill=soft)
+            draw.polygon([(start - 2.8 * scale, y + 4), (tip_x + sway * 0.5, y + 4 + length * 0.38),
+                          (start + 2.8 * scale, y + 4)], fill=core)
         for index in range(3 if big else 2):
-            puff = (clock * 130 + index * 34) % 58
-            px = x - 16 + index * 16 + math.sin(clock * 9 + index) * 5
-            py = y + 10 + puff * scale
-            radius = (5 + puff / 10) * scale
-            draw.ellipse((px - radius, py - radius, px + radius, py + radius),
-                         outline=(151, 154, 146), width=2)
+            phase = (clock * 3.1 + index * 0.43) % 1.0
+            ember_x = x + math.sin(clock * 9 + index * 2.2) * 15 * scale
+            ember_y = y + 8 + phase * (88 if big else 70) * scale
+            draw.line((ember_x, ember_y, ember_x + 1.5, ember_y + 4 + (index % 2) * 3), fill=spark)
+
+    @staticmethod
+    def _ignition_burst(fx, nx, ny, t, outer, core, scale):
+        fade = (1 - t) ** 1.5
+        flash = clamp(1 - t / 0.35, 0, 1)
+        if flash > 0:
+            radius = (10 + 26 * t) * scale
+            fx.ellipse((nx - radius, ny - radius * 0.6, nx + radius, ny + radius * 0.6),
+                       fill=(*core, round(175 * flash)))
+        rx = (30 + 110 * t) * scale
+        ry = rx * 0.62
+        fx.ellipse((nx - rx, ny - ry, nx + rx, ny + ry),
+                   outline=(*outer, round(165 * fade)), width=3)
+        inner = rx * 0.55
+        fx.ellipse((nx - inner, ny - inner * 0.62, nx + inner, ny + inner * 0.62),
+                   outline=(*core, round(140 * fade)), width=2)
+        for index in range(8):
+            angle = index * math.pi / 4 + 0.35
+            r0 = (14 + 40 * t) * scale
+            r1 = r0 + (12 + 30 * fade) * scale
+            fx.line((nx + math.cos(angle) * r0 * 1.25, ny + math.sin(angle) * r0 * 0.7,
+                     nx + math.cos(angle) * r1 * 1.25, ny + math.sin(angle) * r1 * 0.7),
+                    fill=(*core, round(205 * fade)), width=2)
+
+    @staticmethod
+    def _thruster_smoke(fx, clock, nx, ny, power, scale, big):
+        count = 6 if big else 4
+        for index in range(count):
+            phase = (clock * (1.3 if big else 1.05) + index / count) % 1.0
+            age = phase * 1.15
+            side = -1 if index % 2 else 1
+            px = nx + side * (6 + index * 5) * scale + math.sin(clock * 2.1 + index * 1.7) * 3
+            py = ny + 6 + age * (86 if big else 66) * scale
+            radius = (4.2 + age * (9.5 if big else 7.5)) * scale
+            alpha = round(142 * (1 - phase) ** 1.5 * (0.4 + 0.6 * power))
+            if alpha > 6:
+                fx.ellipse((px - radius, py - radius, px + radius, py + radius),
+                           fill=(136, 141, 137, alpha))
+
+    @staticmethod
+    def _thruster_sparks(fx, clock, nx, ny, power, scale, facing, color, big):
+        count = round((9 if big else 6) * (0.35 + 0.65 * power))
+        for index in range(count):
+            phase = (clock * (2.8 + (index % 3) * 0.55) + index * 0.37) % 1.0
+            angle = math.pi * 0.5 + (index - count / 2) * 0.3
+            speed = (70 + (index * 31) % 62) * scale
+            px = nx + math.cos(angle) * speed * phase * 0.75 - facing * 7 * phase
+            py = ny + 2 + math.sin(angle) * speed * phase + 44 * scale * phase * phase
+            fade = (1 - phase) ** 1.3
+            streak = 4 + round(5 * fade)
+            fx.line((px, py, px - math.cos(angle) * streak, py - math.sin(angle) * streak),
+                    fill=(*color, round(30 + 220 * fade * power)), width=2)
 
     @lru_cache(maxsize=18)
     def _player_sprite(self, facing, crouch):
@@ -936,7 +1038,7 @@ class ClimbScene:
                 status = None
                 status_color = SOFT
                 if kind == "nitro" and state["nitro"]:
-                    status, status_color = "加速中", GOLD
+                    status, status_color = f"加速 {math.ceil(state['nitro'])}s", GOLD
                 elif kind == "nitro":
                     status, status_color = "免费", SOFT
                 elif kind == "rocket" and state["rocket"]:

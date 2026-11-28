@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import math
 import os
 import subprocess
@@ -25,6 +26,8 @@ SOURCE_W, SOURCE_H = OUT_W, OUT_H
 SOURCE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "tools", "source_window.py")
 _SOURCE_FIT_S = 6.0      # 等源画面窗口出现的最长时间
+
+log = logging.getLogger(__name__)
 
 
 def source_python() -> str:
@@ -218,6 +221,42 @@ class Broadcast:
         async with self.lock:
             if self.capture.previewing:
                 await self.prepare_overlay()
+
+    async def overlay_watchdog(self, interval: float = 3.0) -> None:
+        """皮套渲染线程退出或起不来时重建实例（同线程反复 asyncio.run 会卡死在事件循环关闭）。"""
+        failures = 0
+        next_try = 0.0
+        while True:
+            await asyncio.sleep(interval)
+            if not self.capture.previewing or self.overlay_problem():
+                failures, next_try = 0, 0.0
+                continue
+            overlay = self.overlay
+            if overlay is not None and overlay.alive:
+                failures, next_try = 0, 0.0
+                continue
+            now = time.monotonic()
+            if now < next_try:
+                continue
+            failures += 1
+            next_try = now + min(3.0 * failures, 30.0)
+            log.warning("皮套渲染不可用（%s），看门狗重挂第 %d 次",
+                        (overlay.error if overlay is not None else self.overlay_error) or "无输出",
+                        failures)
+            try:
+                await self.stop_overlay_async()
+                await self.prepare_overlay()
+            except Exception as error:  # noqa: BLE001 - 看门狗必须活着
+                log.warning("皮套重挂失败：%s", error)
+                continue
+            if not self.overlay_error and getattr(self.capture, "compositor", None) is not None:
+                log.info("皮套已由看门狗重新挂载")
+                failures, next_try = 0, 0.0
+
+    async def stop_overlay_async(self) -> None:
+        await asyncio.to_thread(self.stop_overlay)
+        if self.overlay is not None:
+            self.overlay_error = ""
 
     def stop_overlay(self) -> None:
         self.capture.compositor = None

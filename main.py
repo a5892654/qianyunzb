@@ -211,7 +211,8 @@ class App:
         self.pipe.start()
         self.schedule.start()
         self.tasks = [asyncio.create_task(self.status_loop()), asyncio.create_task(self.songs.run()),
-                      asyncio.create_task(self.brain.warm(self.cfg)), asyncio.create_task(self.wage_sfx.run())]
+                      asyncio.create_task(self.brain.warm(self.cfg)), asyncio.create_task(self.wage_sfx.run()),
+                      asyncio.create_task(self.broadcast.overlay_watchdog())]
         tts = self.cfg["tts"]
         idle_ok = bool(tts.get("enabled") and tts.get("auto_start")
                        and tts.get("qwen_enabled") and tts.get("stream_enabled"))

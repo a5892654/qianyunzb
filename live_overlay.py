@@ -9,7 +9,10 @@ import asyncio
 import base64
 import collections
 import json
+import logging
 import os
+import shutil
+import socket
 import subprocess
 import struct
 import tempfile
@@ -22,10 +25,20 @@ import numpy as np
 
 from procutil import bind_to_app, kill_tree
 
+log = logging.getLogger(__name__)
+
 _EDGE_CANDIDATES = ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
 _MAX_EDGE_MS = 40000
 _BLANK_GRACE_S = 8.0
 _FRAME_INTERVAL_S = 1 / 30
+# 管理员权限的服务进程直接用沙箱启动 Edge 会秒退，逐级降级再试。
+_LAUNCH_MODES = ("direct", "no-sandbox")
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 class OverlayError(RuntimeError):
@@ -161,12 +174,17 @@ class Live2DOverlay:
     # ---------------- 内部线程 ----------------
 
     def _run(self, edge: str) -> None:
+        # 失败直接退出；重挂由 Broadcast 的看门狗新建实例完成，避免同线程反复
+        # asyncio.run 时 proactor 事件循环关闭竞态（实测会卡死在 TCPSite）。
         try:
             asyncio.run(self._serve(edge))
         except OverlayError as exc:
             self._fail(str(exc))
         except Exception as exc:  # noqa: BLE001 - 线程里必须兜住，否则错误丢失
             self._fail(f"Live2D 叠加层异常：{exc}")
+        finally:
+            if not self._stop.is_set():
+                log.warning("Live2D 皮套渲染停止：%s", self.error or "无输出")
 
     def _fail(self, msg: str) -> None:
         with self._lock:
@@ -184,45 +202,77 @@ class Live2DOverlay:
         site = web.TCPSite(runner, "127.0.0.1", 0)
         await site.start()
         self._bridge_url = f"ws://127.0.0.1:{site._server.sockets[0].getsockname()[1]}{path}"
-        port = 9340 + (os.getpid() % 400)
-        profile = os.path.join(tempfile.gettempdir(), f"qianyin-l2d-{os.getpid()}")
-        proc = subprocess.Popen(
-            [edge, "--headless=new", f"--remote-debugging-port={port}",
-             f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
-             "--use-angle=default", "--enable-gpu", "--disable-gpu-vsync",
-             "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-             "--disable-renderer-backgrounding",
-             "--disable-features=CalculateNativeWinOcclusion,Translate",
-             "--mute-audio",
-             "about:blank"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            for index, mode in enumerate(_LAUNCH_MODES):
+                proc, profile = await self._launch(edge, mode)
+                if proc is None:
+                    continue
+                try:
+                    ws_url = await self._wait_target(self._port, proc, 40.0 if index == 0 else 12.0)
+                    if not ws_url:
+                        continue
+                    if mode != _LAUNCH_MODES[0]:
+                        log.warning("Live2D 无头 Edge 需以 %s 方式启动", mode)
+                    await self._capture_frames(ws_url)
+                    return
+                finally:
+                    if proc.poll() is None:
+                        try:
+                            kill_tree(proc.pid)
+                            proc.wait(timeout=5)
+                        except Exception:
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                    shutil.rmtree(profile, ignore_errors=True)
+            raise OverlayError("Live2D 渲染窗口没有响应")
+        finally:
+            await runner.cleanup()
+
+    async def _launch(self, edge: str, mode: str):
+        port = _free_port()
+        profile = tempfile.mkdtemp(prefix=f"qianyin-l2d-{os.getpid()}-")
+        args = [edge, "--headless=new", f"--remote-debugging-port={port}",
+                f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
+                "--use-angle=default", "--enable-gpu", "--disable-gpu-vsync",
+                "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--disable-features=CalculateNativeWinOcclusion,Translate",
+                "--mute-audio"]
+        if mode == "no-sandbox":
+            args.append("--no-sandbox")
+        args.append("about:blank")
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self._proc = proc
         try:
             bind_to_app(proc.pid)
         except Exception:
             pass
-        try:
-            ws_url = await self._wait_target(port, proc)
-            if not ws_url:
-                raise OverlayError("Live2D 渲染窗口没有响应")
-            await self._capture_frames(ws_url)
-        finally:
-            await runner.cleanup()
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                except OSError:
-                    pass
+        # 砂箱在提权进程下起不来时 Edge 会立刻退出，先看它能不能挺过启动瞬间。
+        for _ in range(10):
+            if proc.poll() is not None:
+                break
+            await asyncio.sleep(0.1)
+        if proc.poll() is None:
+            self._port = port
+            return proc, profile
+        shutil.rmtree(profile, ignore_errors=True)
+        return None, ""
 
     def _accept_frame(self, image, started):
         if not np.any(image[..., 3] > 8):
             return False
         with self._lock:
+            recovered = bool(self._error)
+            self._error = ""
             self._frame, self._frame_at = image, time.monotonic()
             self._frame_times.append(self._frame_at)
             self._read_times.append((self._frame_at - started) * 1000)
             self.height, self.width = image.shape[:2]
+        if recovered:
+            log.info("Live2D 皮套渲染已恢复")
         self._ready.set()
         return True
 
@@ -269,10 +319,11 @@ class Live2DOverlay:
             await ws.close()
         return ws
 
-    async def _wait_target(self, port: int, proc: subprocess.Popen) -> str | None:
+    async def _wait_target(self, port: int, proc: subprocess.Popen,
+                           timeout: float = _MAX_EDGE_MS / 1000) -> str | None:
         import aiohttp
 
-        deadline = time.monotonic() + _MAX_EDGE_MS / 1000
+        deadline = time.monotonic() + timeout
         async with aiohttp.ClientSession() as session:
             while time.monotonic() < deadline and not self._stop.is_set():
                 if proc.poll() is not None:
@@ -355,6 +406,7 @@ class Live2DOverlay:
                             blank_since = None
                             # 保留整张画布，避免首次包围盒裁掉后续动作和位置变化。
                             with self._lock:
+                                self._error = ""
                                 self._frame, self._frame_at = image, time.monotonic()
                                 self._frame_times.append(self._frame_at)
                                 self._read_times.append((self._frame_at - started) * 1000)

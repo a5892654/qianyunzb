@@ -282,12 +282,12 @@ class ClimbTests(unittest.TestCase):
         self.assertLess(self.game.vx, 0)
         self.assertLess(self.game.x, house.x + 7)
 
-    def test_new_follower_fires_a_short_nitro_burst(self):
+    def test_new_follower_fires_an_enduring_nitro_burst(self):
         follow = {"type": "follow", "uid": 7, "name": "新观众小满", "room_id": 9}
         self.assertTrue(self.game.on_event(follow))
         state = self.game.snapshot()
         self.assertIsNone(state["standing"])
-        self.assertGreater(state["nitro"], 0)
+        self.assertGreater(state["nitro"], 2.5)
         self.assertEqual(state["turns"], 1)
         self.assertIn("新观众小满", state["notice"])
         self.assertIn("氮气", state["notice"])
@@ -296,6 +296,8 @@ class ClimbTests(unittest.TestCase):
         self.assertGreater(self.game.snapshot()["height"], 0)
         self.assertFalse(self.game.on_event(follow))
         self.tick(2)
+        self.assertGreater(self.game.snapshot()["nitro"], 0)
+        self.tick(1)
         self.assertEqual(self.game.snapshot()["nitro"], 0)
         self.game.reset()
         self.assertLessEqual(self.game.snapshot()["nitro"], 0)

@@ -39,7 +39,9 @@ POWER_GIFTS = {"rocket": "火箭助推", "magnet": "磁力吸盘", "feather": "�
 SABOTAGE_GIFTS = {"oil": "吸盘打滑", "squall": "逆风推歪"}
 GIFTS = HELP_GIFTS | POWER_GIFTS | SABOTAGE_GIFTS
 FOLLOW_EFFECTS = {"nitro": "氮气加速"}
-NITRO_BURN = 0.9
+NITRO_BURN = 3.0
+NITRO_PEAK = 0.9
+NITRO_FLOOR = 0.22
 NITRO_LIFT = 980
 NITRO_RISE = 520
 FOLLOW_COOLDOWN = 60
@@ -970,7 +972,9 @@ class Climb:
                     self._cue("半空突然遇到山风，落点偏离，需要用杆和喷气修正", "惊讶")
         self.vy += GRAVITY * STEP
         if self.run_clock < self.nitro_until:
-            self.vy = max(-NITRO_RISE, self.vy - NITRO_LIFT * STEP)
+            fade = (self.nitro_until - self.run_clock) / max(1e-3, NITRO_BURN - NITRO_PEAK)
+            thrust = 1.0 if fade >= 1 else NITRO_FLOOR + (1 - NITRO_FLOOR) * fade * fade
+            self.vy = max(-NITRO_RISE, self.vy - NITRO_LIFT * thrust * STEP)
         if self.run_clock < self.rocket_until:
             self.vy = max(-ROCKET_RISE, self.vy - ROCKET_LIFT * STEP)
         self.vx += (self.wind + gust_now) * STEP
