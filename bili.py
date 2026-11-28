@@ -111,14 +111,15 @@ class _Handler(blivedm.BaseHandler):
     def _on_user_toast_v2(self, client, m: wm.UserToastV2Message):
         if m.source == 2:
             return
-        self.emit({"type": "guard", "uid": m.uid, "name": m.username, "level": m.guard_level,
-                   "guard": GUARD_NAMES.get(m.guard_level, "舰长"), "num": m.num or 1,
-                   "value": round(m.price / 1000, 2)})
+        self._emit_guard(client, m)
 
     def _on_buy_guard(self, client, m: wm.GuardBuyMessage):
+        self._emit_guard(client, m)
+
+    def _emit_guard(self, client, m):
         self.emit({"type": "guard", "uid": m.uid, "name": m.username, "level": m.guard_level,
                    "guard": GUARD_NAMES.get(m.guard_level, "舰长"), "num": m.num or 1,
-                   "value": round(m.price / 1000, 2)})
+                   "value": round(m.price / 1000, 2), "room_id": getattr(client, "room_id", None)})
 
     def _on_super_chat(self, client, m: wm.SuperChatMessage):
         self.emit({"type": "superchat", "uid": m.uid, "name": m.uname, "text": m.message,

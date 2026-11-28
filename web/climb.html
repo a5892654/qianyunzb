@@ -63,6 +63,9 @@
       <optgroup label="关注">
         <option value="nitro">新关注 · 氮气加速</option>
       </optgroup>
+      <optgroup label="大航海">
+        <option value="ascension">上舰 · 得道飞升</option>
+      </optgroup>
     </select>
     <button id="simulate" type="button">模拟一次</button>
     <label class="simulation" for="weather">天气</label>
@@ -119,7 +122,8 @@
       activate.hidden = state.active;
       if (state.weather?.kind && document.activeElement !== weather) weather.value = state.weather.kind;
       const climbing = !state.auto ? '已暂停' : state.finished
-        ? `已登顶 · ${state.result_left} 秒后续局` : `自动攀爬 · 第 ${state.round} 局`;
+        ? `已登顶 · ${state.result_left} 秒后续局` : state.ascension
+          ? `大航海飞升 · ${Math.round(state.ascension.progress * 100)}%` : `自动攀爬 · 第 ${state.round} 局`;
       const sky = `${state.weather?.enabled ? `天气 ${state.weather.name} · ` : ''}` +
         `海拔 ${state.height} m · ${state.temperature_c.toFixed(1)} °C · `;
       const voice = !state.active ? '当前节目未选中' : !state.voice ? '语音已关闭'

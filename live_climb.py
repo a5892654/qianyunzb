@@ -12,9 +12,11 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from climb import (FOLLOW_EFFECTS, HEIGHT, HELP_GIFTS, INK_CLOUD_TIME, LEDGES, NITRO_BURN, POWER_GIFTS,
+from climb import (ASCENSION_APPROACH, ASCENSION_TIME, FOLLOW_EFFECTS, GUARD_EFFECTS, HEIGHT, HELP_GIFTS,
+                   INK_CLOUD_TIME, LEDGES, NITRO_BURN, POWER_GIFTS,
                    ROCKET_BURN, SABOTAGE_GIFTS, TITLE, TORPEDO_BLAST_TIME, TURN_CENTER_Y, WIDTH,
                    clamp, rotate_offset)
+from climb_ascension import AscensionEffects
 from climb_character import ClimbCharacter, free_hand_weight
 from climb_course import (CHECKPOINTS, CONSTRUCTION_MODELS, CONSTRUCTION_PROFILE,
                           LANDMARKS, WATER_Y, ledge_indices)
@@ -129,6 +131,7 @@ class ClimbScene:
             for name, value in self.material.items() if name not in {"steel", "wood", "scaffold"}
         }
         self.character = ClimbCharacter(self.assets)
+        self.ascension_fx = AscensionEffects(self.assets)
         self.gift_icons = {}
         icons = self.assets / "gifts"
         manifest = icons / "icons.json"
@@ -675,6 +678,15 @@ class ClimbScene:
         return canvas, surface
 
     def _compose(self, state):
+        ascension = state["ascension"]
+        if ascension and ascension["stage"] == "cruise":
+            elapsed = ascension["elapsed"]
+            frame = self.ascension_fx.tunnel(elapsed)
+            x = 624 + math.sin(elapsed * 2.7) * 91 + math.sin(elapsed * 5.2) * 16
+            y = 348 + math.sin(elapsed * 2.0) * 31
+            self.ascension_fx.aircraft(frame, x, y, elapsed, 1, 1.12)
+            self._ascension_hud(frame, state, ascension)
+            return frame
         cx, cy = state["camera"]
         weather = state.get("weather") or {}
         enabled = weather.get("enabled", True)
@@ -724,13 +736,49 @@ class ClimbScene:
         self._altitude_effects(frame, state, kind)
         self._sabotage_art(frame, draw, state, cx, cy)
         x, y = state["x"] - cx, state["y"] - cy
+        flying = ascension and ascension["stage"] != "arrived"
+        elapsed = ascension["elapsed"] if flying else 0
+        show_jet = flying and 0.19 <= elapsed < ASCENSION_TIME - 0.20
         if state["recovering"]:
             self._rescue(draw, state, x, cy)
-        else:
+        elif not show_jet:
             self._player(frame, draw, state, x, y)
         frame = self._weather_overlay(frame, state, kind, prev, mix)
+        if flying:
+            if ascension["stage"] == "takeoff":
+                self.ascension_fx.shockwave(frame, x, y - 43, elapsed - 0.15)
+                if show_jet:
+                    t = clamp((elapsed - 0.19) / 0.62, 0, 1)
+                    self.ascension_fx.aircraft(frame, x, y - 100, elapsed, state["facing"], 0.62 + 0.23 * t, 0.24 + 0.70 * t)
+            else:
+                t = clamp((ASCENSION_TIME - elapsed) / ASCENSION_APPROACH, 0, 1)
+                self.ascension_fx.shockwave(frame, x, y - 28, elapsed - (ASCENSION_TIME - 0.53))
+                if show_jet:
+                    self.ascension_fx.aircraft(frame, x, y - 110, elapsed, state["facing"], 0.63 + 0.22 * t, 0.09 + 0.43 * t)
+            self._ascension_hud(frame, state, ascension)
+            return frame
+        if ascension:
+            self.ascension_fx.celebration(frame, ascension["arrival_age"])
         self._hud(ImageDraw.Draw(frame), frame, state)
         return frame
+
+    @staticmethod
+    def _ascension_hud(frame, state, flight):
+        draw = ImageDraw.Draw(frame, "RGBA")
+        stage = {"takeoff": "点火升空", "cruise": "超音速巡航", "approach": "峰顶进场"}[flight["stage"]]
+        name, rank = flight["supporters"][0]
+        draw.rounded_rectangle((424, 28, 856, 136), radius=14, fill=(8, 18, 37, 203), outline=(149, 224, 243, 178), width=2)
+        _text(draw, (640, 60), "大航海 · 得道飞升", 34, (255, 237, 173), "mm")
+        _text(draw, (640, 106), f"{name} 开通{rank}", 19, (213, 240, 251), "mm")
+        progress = flight["progress"]
+        draw.rounded_rectangle((370, 610, 910, 687), radius=14, fill=(8, 18, 37, 213), outline=(142, 211, 229, 158), width=2)
+        _text(draw, (395, 635), stage, 19, GOLD, "lm")
+        _text(draw, (885, 635), f"海拔 {state['height']:,} m    {progress:.0%}", 19, ICE, "rm")
+        draw.rounded_rectangle((395, 657, 885, 669), radius=6, fill=(64, 94, 120, 191))
+        draw.rounded_rectangle((395, 657, 395 + max(8, int(490 * progress)), 669), radius=6,
+                               fill=(139, 236, 246, 255))
+        if not state["auto"]:
+            _text(draw, (640, 700), "飞升已暂停", 16, PALE, "mm")
 
     def _world_details(self, draw, state, cx, cy):
         if state["gust"]:
@@ -1118,8 +1166,9 @@ class ClimbScene:
             ("强力", ICE, POWER_GIFTS),
             ("捣乱", CORAL, SABOTAGE_GIFTS),
             ("关注", GOLD, FOLLOW_EFFECTS),
+            ("大航海", GOLD, GUARD_EFFECTS),
         )
-        names = {**state["gifts"], "nitro": "新关注"}
+        names = {**state["gifts"], "nitro": "新关注", "ascension": "上舰"}
         effects = state["effects"]
         right = 1247
         effect_width = round(max(_font(14).getlength(effect)
@@ -1137,6 +1186,11 @@ class ClimbScene:
                                  outline=GOLD, width=2)
                     _text(draw, (icon_x + ICON_SIZE // 2, y + 1 + ICON_SIZE // 2),
                           "+", 11, GOLD, "mm")
+                elif kind == "ascension":
+                    x = icon_x + ICON_SIZE / 2
+                    draw.polygon([(x, y + 1), (x + 3, y + 8), (x + 8, y + 10), (x + 3, y + 12),
+                                  (x, y + 18), (x - 3, y + 12), (x - 8, y + 10), (x - 3, y + 8)],
+                                 fill=GOLD)
                 else:
                     icon = self.gift_icons.get(name) if name else None
                     if icon is not None:
@@ -1159,6 +1213,8 @@ class ClimbScene:
                     status, status_color = f"加速 {math.ceil(state['nitro'])}s", GOLD
                 elif kind == "nitro":
                     status, status_color = "免费", SOFT
+                elif kind == "ascension":
+                    status, status_color = "上舰", GOLD
                 elif kind == "rocket" and state["rocket"]:
                     status, status_color = "喷发中", ICE
                 elif kind == "magnet" and kind in effects:
@@ -1258,10 +1314,19 @@ class ClimbScene:
         elif state["motion"]:
             _text(draw, (640, 675), state["motion"], 15, PALE, "mm")
         if state["finished"]:
-            draw.rounded_rectangle((455, 270, 825, 418), radius=14, fill=INK, outline=GOLD, width=2)
+            flight = state["ascension"]
+            supporters = flight["supporters"] if flight else ()
+            left = 414 if supporters else 455
+            bottom = 461 + 20 * (len(supporters) - 1) if supporters else 418
+            draw.rounded_rectangle((left, 270, WIDTH - left, bottom), radius=14, fill=INK, outline=GOLD, width=2)
             _text(draw, (640, 318), "大肥鱼爬出海了", 29, PALE, "mm")
             _text(draw, (640, 365),
                   f"用时 {elapsed}  ·  最大落差 {state['fall']} m", 17, SOFT, "mm")
             _text(draw, (640, 393), f"{state['result_left']} 秒后开始下一局", 15, SOFT, "mm")
+            if supporters:
+                lead, rank = supporters[0]
+                _text(draw, (640, 431), f"感谢{lead}开通{rank} · 助力飞升", 17, GOLD, "mm")
+                for i, (name, rank) in enumerate(supporters[1:]):
+                    _text(draw, (640, 452 + i * 20), f"感谢{name}开通{rank}", 15, SOFT, "mm")
         if not state["auto"]:
             _text(draw, (640, 656), "自动攀爬已暂停", 17, PALE, "mm")

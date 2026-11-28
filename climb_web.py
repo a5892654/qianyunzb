@@ -6,7 +6,7 @@ import time
 
 from aiohttp import WSMsgType, web
 
-from climb import COMMANDS, FOLLOW_EFFECTS, GIFTS
+from climb import COMMANDS, FOLLOW_EFFECTS, GIFTS, GUARD_EFFECTS
 from climb_voice import ClimbPresenter
 from climb_weather import WEATHERS
 
@@ -45,7 +45,7 @@ def bind_climb(routes, app, page):
             **{key: game[key] for key in ("auto", "finished", "round", "result_left", "height",
                                           "best", "turns", "zone", "jets", "misses", "slips",
                                           "comebacks", "terrain", "landmark", "weather", "temperature_c",
-                                          "motion", "charging", "power")},
+                                          "motion", "charging", "power", "ascension")},
             "active": active, "voice": voice,
             "warming_up": active and voice and app._engine_booting,
             "ai_status": getattr(app, "climb_ai_status", "") if active and voice else "",
@@ -81,7 +81,7 @@ def _control(game, payload):
     elif action == "simulate":
         label, viewer = payload.get("label"), payload.get("viewer")
         if (type(viewer) is int and 0 <= viewer < 20 and isinstance(label, str)
-                and (label in COMMANDS or label in GIFTS or label in FOLLOW_EFFECTS)):
+                and (label in COMMANDS or label in GIFTS or label in FOLLOW_EFFECTS or label in GUARD_EFFECTS)):
             game.simulate(label, viewer)
     elif action == "weather":
         kind, turns = payload.get("kind"), payload.get("turns")

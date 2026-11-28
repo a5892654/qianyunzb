@@ -6,6 +6,7 @@ from dataclasses import replace
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -16,7 +17,7 @@ from PIL import ImageChops
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from climb import (BASE_Y, CARRY_POSES, CHAPTERS, CHARGE_TIME, Climb, DEFAULTS, GRAVITY, HEIGHT,
+from climb import (ASCENSION_TIME, BASE_Y, CARRY_POSES, CHAPTERS, CHARGE_TIME, Climb, DEFAULTS, GRAVITY, HEIGHT,
                    LEDGES, MAX_SPEED, MIN_SPEED, ROUND_BREAK, STEP, VAULT_TIME)
 from climb_character import ClimbCharacter, character_frame_name
 from climb_contact import cup_contact
@@ -26,6 +27,8 @@ from climb_voice import ClimbPresenter
 from climb_weather import WEATHERS
 from live_climb import ClimbScene
 import config
+from bili import _Handler
+from blivedm.models.web import GuardBuyMessage, UserToastV2Message
 import main
 
 
@@ -327,6 +330,49 @@ class ClimbTests(unittest.TestCase):
         normal = baseline.snapshot()
         self.assertIsNone(normal["standing"])
         self.assertLess(nitro["y"], normal["y"] - 60)
+
+    def test_guard_flight_cancels_sabotage_and_lands_on_the_actual_summit(self):
+        self.game.simulate("torpedo", 0)
+        self.tick(0.12)
+        self.assertTrue(self.game.on_event({"type": "guard", "room_id": 8, "uid": 42, "level": 3, "name": "观众甲"}))
+        self.assertNotIn("torpedo", self.game.effects)
+        self.assertFalse(self.game.simulate("torpedo", 1))
+        self.assertFalse(self.game.simulate("rocket", 1))
+        self.assertEqual(self.game.snapshot()["ascension"]["stage"], "takeoff")
+        self.tick(2.5)
+        during = self.game.snapshot()
+        self.assertEqual(during["ascension"]["stage"], "cruise")
+        self.assertGreater(during["height"], 400)
+        self.assertIsNone(during["standing"])
+        self.assertFalse(during["finished"])
+        scene = ClimbScene(self.game, config.WEB_DIR)
+        cruise_frame = scene.render()
+        self.assertEqual(cruise_frame.size, (1280, 720))
+        self.tick(5)
+        self.assertEqual(self.game.snapshot()["ascension"]["stage"], "approach")
+        self.tick(ASCENSION_TIME - 7.5 + 0.12)
+        finished = self.game.snapshot()
+        self.assertEqual(finished["ascension"]["stage"], "arrived")
+        self.assertIsNotNone(ImageChops.difference(scene.render(), cruise_frame).getbbox())
+        self.assertTrue(finished["finished"])
+        self.assertEqual(finished["standing"], len(LEDGES) - 1)
+        self.assertEqual(finished["record"], len(LEDGES) - 1)
+        self.assertEqual(finished["result_left"], ROUND_BREAK)
+        self.tick(ROUND_BREAK + 0.15)
+        self.assertEqual(self.game.round_number, 2)
+        self.assertIsNone(self.game.snapshot()["ascension"])
+
+    def test_both_guard_notifications_coalesce_and_other_supporters_join(self):
+        handler = _Handler(self.game.on_event)
+        client = SimpleNamespace(room_id=7)
+        handler._on_buy_guard(client, GuardBuyMessage(uid=21, username="舰长甲", guard_level=3))
+        self.tick(0.5)
+        handler._on_user_toast_v2(client, UserToastV2Message(uid=21, username="舰长甲", guard_level=3))
+        handler._on_user_toast_v2(client, UserToastV2Message(uid=22, username="提督乙", guard_level=2))
+        handler._on_buy_guard(client, GuardBuyMessage(uid=23, username="总督丙", guard_level=1))
+        flight = self.game.snapshot()["ascension"]
+        self.assertAlmostEqual(flight["elapsed"], 0.5)
+        self.assertEqual(flight["supporters"], (("舰长甲", "舰长"), ("提督乙", "提督"), ("总督丙", "总督")))
 
     def test_the_suction_cup_stays_fixed_as_the_grip_pivots(self):
         self.tick(5.9)
@@ -763,6 +809,24 @@ class RoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status["running"])
         state = await (await self.client.get("/api/climb/state")).json()
         self.assertEqual(state["temperature_c"], 24)
+
+    async def test_control_can_preview_the_guard_ascension(self):
+        page = await self.client.get("/climb")
+        self.assertIn('value="ascension"', await page.text())
+        origin = str(self.client.make_url("/")).rstrip("/")
+        socket = await self.client.ws_connect("/api/climb/control", origin=origin)
+        try:
+            await socket.send_json({"action": "simulate", "label": "ascension", "viewer": 0})
+            async with asyncio.timeout(2):
+                while True:
+                    state = await (await self.client.get("/api/climb/state")).json()
+                    if state["ascension"]:
+                        break
+                    await asyncio.sleep(0.02)
+            self.assertEqual(state["ascension"]["stage"], "takeoff")
+            self.assertEqual(state["ascension"]["supporters"], [["试播观众", "舰长"]])
+        finally:
+            await socket.close()
 
     async def test_controller_and_audience_share_one_scene(self):
         origin = str(self.client.make_url("/")).rstrip("/")
