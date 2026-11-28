@@ -342,6 +342,84 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         await self.broadcast.refresh_overlay()
         self.assertIn('模型文件', self.broadcast.status()['overlay_error'])
 
+    async def wait_for(self, condition):
+        async with asyncio.timeout(2):
+            while not condition():
+                await asyncio.sleep(0.01)
+
+    async def test_watchdog_reattaches_compositor_without_restarting_fresh_renderer(self):
+        self.app.cfg['live2d'].update(enabled=True, model_file='model.model3.json')
+        with patch('live_broadcast.find_edge', return_value='edge'), patch('live_broadcast.Live2DOverlay', return_value=self.renderer):
+            await self.broadcast.refresh_overlay()
+            failed = Mock()
+            failed.apply.side_effect = RuntimeError('transient composition error')
+            self.broadcast.capture.compositor = failed
+            self.broadcast.capture._compose_frame(np.zeros((80, 160, 4), np.uint8))
+            self.assertIsNone(self.broadcast.capture.compositor)
+            task = asyncio.create_task(self.broadcast.overlay_watchdog(0.01))
+            try:
+                await self.wait_for(lambda: self.broadcast.status()['overlay'])
+                self.assertEqual(self.broadcast.capture.compositor_error, '')
+                self.renderer.start.assert_called_once()
+                self.renderer.stop.assert_not_called()
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_watchdog_restarts_stalled_renderer_and_preserves_last_frame(self):
+        self.app.cfg['live2d'].update(enabled=True, model_file='model.model3.json')
+        previous = self.renderer.frame.return_value
+        replacement = Mock(error='', alive=True)
+        replacement.frame.return_value = None
+        fresh = np.full_like(previous, 255)
+        started = threading.Event()
+        resume = threading.Event()
+
+        def start(*_):
+            started.set()
+            resume.wait(2)
+            replacement.frame.return_value = fresh
+
+        replacement.start.side_effect = start
+        with patch('live_broadcast.find_edge', return_value='edge'), patch('live_broadcast.Live2DOverlay', side_effect=[self.renderer, replacement]):
+            await self.broadcast.refresh_overlay()
+            self.assertIs(self.broadcast.avatar_frame(), previous)
+            compositor = self.broadcast.capture.compositor
+            self.renderer.frame.return_value = None
+            task = asyncio.create_task(self.broadcast.overlay_watchdog(0.01))
+            try:
+                await self.wait_for(started.is_set)
+                self.assertIs(self.broadcast.avatar_frame(), previous)
+                self.assertIs(self.broadcast.capture.compositor, compositor)
+                self.renderer.stop.assert_called_once()
+                resume.set()
+                await self.wait_for(lambda: self.broadcast.status()['overlay'])
+                self.assertIs(self.broadcast.avatar_frame(), fresh)
+                self.app.cfg['live2d']['model_file'] = 'other.model3.json'
+                self.assertIsNone(self.broadcast.avatar_frame())
+            finally:
+                resume.set()
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def test_browser_source_starts_and_releases_renderer_without_native_preview(self):
+        self.app._is_climb = lambda: True
+        self.app.climb = SimpleNamespace(watchers=1)
+        self.app.cfg['live2d'].update(enabled=True, model_file='model.model3.json')
+        self.broadcast.capture.previewing = False
+        with patch('live_broadcast.find_edge', return_value='edge'), patch('live_broadcast.Live2DOverlay', return_value=self.renderer):
+            task = asyncio.create_task(self.broadcast.overlay_watchdog(0.01))
+            try:
+                await self.wait_for(lambda: self.broadcast.status()['overlay'])
+                self.assertIsNone(self.broadcast.capture.compositor)
+                self.renderer.start.assert_called_once()
+                self.app.climb.watchers = 0
+                await self.wait_for(lambda: self.renderer.stop.called)
+                self.assertIsNone(self.broadcast.avatar_frame())
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
 
 class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
     async def test_raw_frame_timeout_is_reported_instead_of_silent_freeze(self):
@@ -363,7 +441,9 @@ class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
           const canvas = document.createElement('canvas'); canvas.width = 60; canvas.height = 90;
           const context = canvas.getContext('2d'); context.fillStyle = '#f05a82'; context.fillRect(0, 0, 60, 90);
           const sprite = new PIXI.Sprite(PIXI.Texture.from(canvas));
-          sprite.internalModel = {};
+          sprite.internalModel = {on() {}, coreModel: {getModel: () => ({
+            parameters: {ids: []}, parts: {ids: [], opacities: []}, drawables: {ids: []}
+          })}};
           return sprite;
         };
         const qs =''')
@@ -378,11 +458,17 @@ class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
         async def error_page(_):
             return web.Response(text="<script>window.captureLive2DFrame=()=>({error:'fixture model failed'})</script>", content_type='text/html')
 
+        async def no_raw(_):
+            blocked = html.replace('const ws = new WebSocket(url);',
+                                   "const ws = new WebSocket('ws://' + location.host + '/unavailable-raw');")
+            return web.Response(text=blocked, content_type='text/html')
+
         app = web.Application()
         app.router.add_get('/', page)
         app.router.add_get('/api/l2d/info', info)
         app.router.add_static('/static/vendor/', root / 'web/vendor')
         app.router.add_get('/error', error_page)
+        app.router.add_get('/no-raw', no_raw)
         runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, '127.0.0.1', 0)
@@ -397,6 +483,7 @@ class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(int(frame[0, 0, 3]), 0)
             self.assertEqual(int(frame[60, 60, 3]), 255)
             self.assertEqual(frame.shape, (120, 120, 4))
+            self.assertEqual(overlay.snapshot()['avatar_transport'], 'raw')
             view.update(size=240, zoom=2)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
@@ -416,6 +503,11 @@ class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.03)
             self.assertEqual(int(frame[120, 0, 3]), 0, '切回全身不应残留半身变换')
             self.assertEqual(int(frame[120, 120, 3]), 255)
+            await asyncio.to_thread(overlay.stop)
+            overlay = Live2DOverlay(lambda: dict(view))
+            await asyncio.to_thread(overlay.start, f'http://127.0.0.1:{port}/no-raw?overlay=1', 120)
+            self.assertEqual(int(overlay.frame()[120, 120, 3]), 255)
+            self.assertEqual(overlay.snapshot()['avatar_transport'], 'png')
             await asyncio.to_thread(overlay.stop)
             with self.assertRaisesRegex(OverlayError, 'fixture model failed'):
                 await asyncio.to_thread(overlay.start, f'http://127.0.0.1:{port}/error', 120)

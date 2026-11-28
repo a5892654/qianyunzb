@@ -23,9 +23,10 @@ def bind_climb(routes, app, page):
         await response.prepare(request)
         app.climb.watchers += 1
         try:
+            avatar = app.broadcast.climb_compositor()
             while True:
                 started = time.monotonic()
-                frame = await asyncio.to_thread(app.climb_scene.jpeg)
+                frame = await asyncio.to_thread(app.climb_scene.jpeg, avatar)
                 await response.write(f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n"
                                      .encode() + frame + b"\r\n")
                 await asyncio.sleep(max(0, 1 / 22 - (time.monotonic() - started)))
@@ -43,7 +44,8 @@ def bind_climb(routes, app, page):
         return web.json_response({
             **{key: game[key] for key in ("auto", "finished", "round", "result_left", "height",
                                           "best", "turns", "zone", "jets", "misses", "slips",
-                                          "comebacks", "terrain", "landmark", "weather", "temperature_c")},
+                                          "comebacks", "terrain", "landmark", "weather", "temperature_c",
+                                          "motion", "charging", "power")},
             "active": active, "voice": voice,
             "warming_up": active and voice and app._engine_booting,
             "ai_status": getattr(app, "climb_ai_status", "") if active and voice else "",

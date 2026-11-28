@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 from live_capture import (CaptureError, OUT_H, OUT_W, WindowStreamCapture,
                           close_window, fit_borderless_client, hide_window, show_window,
@@ -20,6 +21,7 @@ from live_platform import (BiliBroadcastPlatform, FaceAuthRequiredError,
 # 逻辑视口保持 720；半身取景在 WebGL 中放大，实际像素按上镜尺寸增加。
 # 避免先裁成 360px 再放大，也不必传输高分辨率全身画布。
 OVERLAY_BOX = 720
+OVERLAY_STALL_S = 5.0
 # 源画面窗口：给直播姬「窗口采集」用的那个窗口，标题要独特、好认
 SOURCE_TITLE = "千音源画面"
 SOURCE_W, SOURCE_H = OUT_W, OUT_H
@@ -82,6 +84,10 @@ class Broadcast:
         self.watch_task = None
         self.overlay: Live2DOverlay | None = None
         self.overlay_error = ""
+        self._overlay_model = None
+        self._last_avatar = (None, None)
+        self._avatar_frames = SimpleNamespace(frame=self.avatar_frame)
+        self._closing = False
         self.source_proc = None
         self.source_hwnd = 0
         self.source_owns_preview = False
@@ -101,17 +107,50 @@ class Broadcast:
     def running(self):
         return bool(self.capture.output_running or (self.platform and self.platform.started_room_id))
 
+    def _is_climb(self):
+        return bool(getattr(self.app, "_is_climb", lambda: False)())
+
+    def _climb_viewing(self):
+        climb = getattr(self.app, "climb", None)
+        return self._is_climb() and climb is not None and climb.watchers > 0
+
+    def _avatar_enabled(self):
+        l2d = self.app.cfg.get("live2d", {})
+        return (l2d.get("enabled") and l2d.get("overlay_in_broadcast", True)
+                and (not self._is_climb() or self.app.cfg.get("climb", {}).get("avatar_enabled", True)))
+
+    def _model_key(self):
+        l2d = self.app.cfg.get("live2d", {})
+        return l2d.get("model_dir"), l2d.get("model_file")
+
+    def avatar_frame(self):
+        model = self._model_key()
+        overlay = self.overlay
+        if overlay is not None and self._overlay_model == model:
+            frame = overlay.frame()
+            if frame is not None and self.overlay is overlay:
+                self._last_avatar = model, frame
+                return frame
+        cached_model, frame = self._last_avatar
+        return frame if cached_model == model else None
+
+    def climb_compositor(self):
+        return OverlayCompositor(self._avatar_frames,
+                                 lambda: self.overlay_settings() if self._is_climb() else None)
+
+    def _overlay_healthy(self):
+        overlay = self.overlay
+        return (overlay is not None and overlay.alive and self._overlay_model == self._model_key()
+                and overlay.frame(max_age=OVERLAY_STALL_S) is not None)
+
     def overlay_settings(self) -> tuple[str, float, float, float | None, float | None] | None:
         """每帧调用：开关关掉时返回 None，合成器据此跳过叠加。"""
-        climb = bool(getattr(self.app, "_is_climb", lambda: False)())
         l2d = self.app.cfg.get("live2d", {})
-        if not l2d.get("enabled") or not l2d.get("overlay_in_broadcast", True):
+        if not self._avatar_enabled():
             return None
 
-        if climb:
+        if self._is_climb():
             section = self.app.cfg.get("climb", {})
-            if not section.get("avatar_enabled", True):
-                return None
 
             def position(key, default, low, high):
                 value = float(section.get(key, default))
@@ -144,13 +183,9 @@ class Broadcast:
 
     def overlay_problem(self) -> str:
         """空串表示要叠加皮套；"off" 表示不需要；其余为不可用原因。"""
-        if (getattr(self.app, "_is_climb", lambda: False)()
-                and not self.app.cfg.get("climb", {}).get("avatar_enabled", True)):
+        if not self._avatar_enabled():
             return "off"
-        l2d = self.app.cfg.get("live2d", {})
-        if not l2d.get("enabled") or not l2d.get("overlay_in_broadcast", True):
-            return "off"
-        if not l2d.get("model_file"):
+        if not self._model_key()[1]:
             return "皮套叠加已开启，但还没有选择模型文件"
         if not find_edge():
             return "找不到 Microsoft Edge，直播画面不会有皮套"
@@ -163,8 +198,7 @@ class Broadcast:
         # 按 128px 分档，拖动大小时避免每帧重建 WebGL 缓冲区。
         size = max(OVERLAY_BOX, math.ceil(height / 128) * 128)
         wage = bool(getattr(self.app, "_is_wage", lambda: False)())
-        climb = bool(getattr(self.app, "_is_climb", lambda: False)())
-        if climb:
+        if self._is_climb():
             zoom = float(self.app.cfg.get("climb", {}).get("avatar_zoom", 2.0))
         elif wage:
             zoom = self.app.cfg.get("wage", {}).get("avatar_zoom", 1.8)
@@ -200,68 +234,76 @@ class Broadcast:
         except (TypeError, ValueError) as error:
             self.overlay_error = str(error)
             return
-        port = int(self.app.cfg.get("web_port", 8787))
-        url = f"http://127.0.0.1:{port}/live2d?overlay=1"
-        overlay = self.overlay or Live2DOverlay(self.overlay_render_settings)
-        self.overlay = overlay
-        try:
-            await asyncio.to_thread(overlay.start, url, OVERLAY_BOX)
-        except (OverlayError, OSError) as error:
-            self.overlay_error = str(error)
-            self.app.push("log", {"level": "warn", "msg": f"皮套叠加未启用：{error}"})
-            await asyncio.to_thread(self.stop_overlay)
-            return
+        if not self._overlay_healthy():
+            if self.overlay is not None:
+                await asyncio.to_thread(self.stop_overlay, True)
+            port = int(self.app.cfg.get("web_port", 8787))
+            url = f"http://127.0.0.1:{port}/live2d?overlay=1"
+            overlay = Live2DOverlay(self.overlay_render_settings)
+            self._overlay_model = self._model_key()
+            self.overlay = overlay
+            try:
+                await asyncio.to_thread(overlay.start, url, OVERLAY_BOX)
+            except (OverlayError, OSError) as error:
+                self.overlay_error = str(error)
+                self.app.push("log", {"level": "warn", "msg": f"皮套渲染暂不可用：{error}"})
+                await asyncio.to_thread(self.stop_overlay, True)
+                return
         self.overlay_error = ""
         self.capture.compositor_error = ""
-        if getattr(self.capture, "compositor", None) is None:
-            self.capture.compositor = OverlayCompositor(overlay, self.overlay_settings)
+        if self.capture.previewing and self.capture.compositor is None:
+            self.capture.compositor = OverlayCompositor(self._avatar_frames, self.overlay_settings)
             self.app.push("log", {"level": "info", "msg": "皮套已叠加到直播画面"})
 
     async def refresh_overlay(self) -> None:
         async with self.lock:
-            if self.capture.previewing:
+            if not self._closing and (self.capture.previewing or self._climb_viewing()):
                 await self.prepare_overlay()
 
     async def overlay_watchdog(self, interval: float = 3.0) -> None:
-        """皮套渲染线程退出或起不来时重建实例（同线程反复 asyncio.run 会卡死在事件循环关闭）。"""
+        """重挂停帧渲染器或脱落的合成器，按节目和浏览器源的使用情况回收。"""
         failures = 0
         next_try = 0.0
         while True:
             await asyncio.sleep(interval)
-            if not self.capture.previewing or self.overlay_problem():
-                failures, next_try = 0, 0.0
-                continue
-            overlay = self.overlay
-            if overlay is not None and overlay.alive:
-                failures, next_try = 0, 0.0
-                continue
-            now = time.monotonic()
-            if now < next_try:
-                continue
-            failures += 1
-            next_try = now + min(3.0 * failures, 30.0)
-            log.warning("皮套渲染不可用（%s），看门狗重挂第 %d 次",
-                        (overlay.error if overlay is not None else self.overlay_error) or "无输出",
-                        failures)
-            try:
-                await self.stop_overlay_async()
-                await self.prepare_overlay()
-            except Exception as error:  # noqa: BLE001 - 看门狗必须活着
-                log.warning("皮套重挂失败：%s", error)
-                continue
-            if not self.overlay_error and getattr(self.capture, "compositor", None) is not None:
-                log.info("皮套已由看门狗重新挂载")
-                failures, next_try = 0, 0.0
+            async with self.lock:
+                if self._closing:
+                    return
+                requested = self.capture.previewing or self._climb_viewing()
+                problem = self.overlay_problem() if requested else "off"
+                if problem:
+                    if self.overlay is not None or self._last_avatar[1] is not None:
+                        await asyncio.to_thread(self.stop_overlay)
+                    self.overlay_error = "" if problem == "off" else problem
+                    failures, next_try = 0, 0.0
+                    continue
+                needs_compositor = self.capture.previewing and self.capture.compositor is None
+                healthy = self._overlay_healthy()
+                if healthy and not needs_compositor:
+                    failures, next_try = 0, 0.0
+                    continue
+                now = time.monotonic()
+                if now < next_try:
+                    continue
+                if self.overlay is not None and not healthy:
+                    self.overlay_error = self.overlay.error or "Live2D 停止出帧，正在恢复"
+                try:
+                    await self.prepare_overlay()
+                except Exception:
+                    log.exception("皮套重挂失败")
+                if self._overlay_healthy() and (not self.capture.previewing or self.capture.compositor is not None):
+                    failures, next_try = 0, 0.0
+                else:
+                    failures += 1
+                    next_try = time.monotonic() + min(3.0 * failures, 30.0)
 
-    async def stop_overlay_async(self) -> None:
-        await asyncio.to_thread(self.stop_overlay)
-        if self.overlay is not None:
-            self.overlay_error = ""
-
-    def stop_overlay(self) -> None:
-        self.capture.compositor = None
-        self.capture.compositor_error = ""
+    def stop_overlay(self, keep_last: bool = False) -> None:
         overlay, self.overlay = self.overlay, None
+        self._overlay_model = None
+        if not keep_last:
+            self.capture.compositor = None
+            self.capture.compositor_error = ""
+            self._last_avatar = (None, None)
         if overlay is not None:
             overlay.stop()
 
@@ -392,8 +434,9 @@ class Broadcast:
             keep_source = (self.source_proc is not None and self.source_proc.poll() is None
                            and bool(self.source_hwnd))
             await asyncio.to_thread(self.capture.stop_preview, keep_source)
-            await asyncio.to_thread(self.stop_overlay)
-            self.overlay_error = ""
+            if not self._climb_viewing():
+                await asyncio.to_thread(self.stop_overlay)
+                self.overlay_error = ""
             self.phase = "idle"
             self.error = ""
             return {"ok": True}
@@ -607,7 +650,7 @@ class Broadcast:
                 self.phase, self.error = "error", "本地推流已停止，但 B站停播未完成：" + str(error)
                 return {"ok": False, "error": self.error}
             self.phase = "preview" if self.capture.previewing else "idle"
-            if not self.capture.previewing:
+            if not self.capture.previewing and not self._climb_viewing():
                 await asyncio.to_thread(self.stop_overlay)
             self.error = ""
             return {"ok": True}
@@ -621,6 +664,7 @@ class Broadcast:
                 return {"ok": False, "error": str(error)}
 
     async def close(self):
+        self._closing = True
         result = await self.stop()
         await self.stop_source(destroy=True)
         await asyncio.to_thread(self.capture.stop_preview)
@@ -632,12 +676,12 @@ class Broadcast:
         if state.get("error") and not self.running:
             self.phase = "error"
         overlay = self.overlay
-        enabled = bool(self.app.cfg.get("live2d", {}).get("enabled") and
-                       self.app.cfg.get("live2d", {}).get("overlay_in_broadcast", True))
+        enabled = self._avatar_enabled()
         overlay_error = (self.overlay_error or (overlay.error if overlay else "") or
                          getattr(self.capture, "compositor_error", "")) if enabled else ""
-        ready = bool(enabled and not overlay_error and getattr(self.capture, "compositor", None) and
-                     overlay and overlay.frame() is not None)
+        consumer_ready = self.capture.compositor if self.capture.previewing else self._climb_viewing()
+        ready = bool(enabled and not overlay_error and consumer_ready and overlay
+                     and overlay.frame() is not None)
         timing = overlay.snapshot() if overlay is not None and callable(getattr(overlay, "snapshot", None)) else {}
         if not isinstance(timing, dict):
             timing = {}

@@ -373,15 +373,20 @@ class Live2DOverlay:
                 deadline = time.monotonic() + _MAX_EDGE_MS / 1000
                 blank_since = None
                 next_frame = time.monotonic()
+                try_raw = True
                 while not self._stop.is_set():
                     started = time.monotonic()
-                    connected = await command(ws, "Runtime.evaluate", {
-                        "expression": "window.connectLive2DFrameStream ? window.connectLive2DFrameStream("
-                                      + json.dumps(self._bridge_url) + ") : false", "returnByValue": True})
-                    if connected.get("result", {}).get("value") is True:
-                        while not self._stop.is_set() and not self.error:
-                            await asyncio.sleep(0.1)
-                        return
+                    if try_raw:
+                        connected = await command(ws, "Runtime.evaluate", {
+                            "expression": "window.connectLive2DFrameStream ? window.connectLive2DFrameStream("
+                                          + json.dumps(self._bridge_url) + ") : null",
+                            "returnByValue": True, "awaitPromise": True})
+                        opened = connected.get("result", {}).get("value")
+                        if opened is True:
+                            while not self._stop.is_set() and not self.error:
+                                await asyncio.sleep(0.1)
+                            return
+                        try_raw = opened is None and not connected.get("exceptionDetails")
                     view = self._render_settings() if self._render_settings else {}
                     result = await command(ws, "Runtime.evaluate", {
                         "expression": "window.captureLive2DFrame ? window.captureLive2DFrame("
@@ -398,20 +403,12 @@ class Live2DOverlay:
                         image = _decode_png(base64.b64decode(png))
                         if image is None:
                             raise OverlayError("Live2D 画布没有输出透明 PNG")
-                        if not np.any(image[..., 3] > 8):
+                        if self._accept_frame(image, started):
+                            blank_since = None
+                        else:
                             blank_since = blank_since or started
                             if started - blank_since > _BLANK_GRACE_S:
                                 raise OverlayError("Live2D 画面为空白，请在皮套页调整取景或检查模型")
-                        else:
-                            blank_since = None
-                            # 保留整张画布，避免首次包围盒裁掉后续动作和位置变化。
-                            with self._lock:
-                                self._error = ""
-                                self._frame, self._frame_at = image, time.monotonic()
-                                self._frame_times.append(self._frame_at)
-                                self._read_times.append((self._frame_at - started) * 1000)
-                                self.height, self.width = image.shape[:2]
-                            self._ready.set()
                     elif time.monotonic() > deadline:
                         raise OverlayError("Live2D 模型加载超时，请检查模型文件和渲染库")
                     next_frame += _FRAME_INTERVAL_S
@@ -453,11 +450,11 @@ class OverlayCompositor:
         return scaled
 
     def apply(self, frame: np.ndarray) -> None:
-        layer = self.overlay.frame()
-        if layer is None:
-            return
         settings = self.settings()
         if not settings:
+            return
+        layer = self.overlay.frame()
+        if layer is None:
             return
         position, size, margin, *coords = settings
         height, width = frame.shape[:2]

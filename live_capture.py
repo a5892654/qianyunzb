@@ -712,8 +712,9 @@ class WindowStreamCapture:
             try:
                 compositor.apply(canvas)
             except Exception as exc:
-                self.compositor_error = f"Live2D 画面合成失败：{exc}"
-                self.compositor = None
+                if self.compositor is compositor:
+                    self.compositor_error = f"Live2D 画面合成失败：{exc}"
+                    self.compositor = None
         rice = getattr(self, "rice_compositor", None)
         if rice is not None:
             try:

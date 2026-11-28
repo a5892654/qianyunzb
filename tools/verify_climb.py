@@ -3,18 +3,22 @@
 import asyncio
 import copy
 from dataclasses import replace
+import math
 from pathlib import Path
 import sys
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
+import cv2
 import numpy as np
 from PIL import ImageChops
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from climb import BASE_Y, CARRY_POSES, CHAPTERS, Climb, DEFAULTS, HEIGHT, LEDGES, ROUND_BREAK
+from climb import (BASE_Y, CARRY_POSES, CHAPTERS, CHARGE_TIME, Climb, DEFAULTS, GRAVITY, HEIGHT,
+                   LEDGES, MAX_SPEED, MIN_SPEED, ROUND_BREAK, STEP, VAULT_TIME)
+from climb_character import ClimbCharacter, character_frame_name
 from climb_contact import cup_contact
 from climb_course import CHECKPOINTS, LANDMARKS, PIXELS_PER_ALTITUDE_METER, WATER_Y, Ledge
 from climb_sky import ClimbSky, _project
@@ -29,6 +33,7 @@ class ClimbTests(unittest.TestCase):
     def setUp(self):
         self.config = {**DEFAULTS, "boat_gift": "测试礼物"}
         self.game = Climb(lambda: self.config)
+        self.game.motion_rng.seed(7)
 
     def tick(self, seconds):
         for _ in range(round(seconds * 60)):
@@ -54,19 +59,20 @@ class ClimbTests(unittest.TestCase):
 
     def test_forecast_waits_for_the_matching_landing_and_expires_on_reset(self):
         self.config["weather"] = False
-        for _ in range(900):
-            self.game.advance(0.125)
-            if self.game.on_ledge == 20:
-                break
-        self.assertEqual(self.game.on_ledge, 20)
-        plan = self.game.take_operation_voice()
-        self.assertEqual(plan.at_ledge, 21)
-        self.assertIsNone(self.game.voice_remaining(plan))
-        for _ in range(60):
-            self.game.advance(0.125)
-            if self.game.on_ledge == plan.at_ledge:
-                break
-        self.assertGreater(self.game.voice_remaining(plan), 1.5)
+        with patch.object(self.game, "_choose_mistake", return_value=None):
+            for _ in range(900):
+                self.game.advance(0.125)
+                if self.game.on_ledge == 20:
+                    break
+            self.assertEqual(self.game.on_ledge, 20)
+            plan = self.game.take_operation_voice()
+            self.assertEqual(plan.at_ledge, 21)
+            self.assertIsNone(self.game.voice_remaining(plan))
+            for _ in range(60):
+                self.game.advance(0.125)
+                if self.game.on_ledge == plan.at_ledge:
+                    break
+            self.assertGreater(self.game.voice_remaining(plan), 1.5)
         self.game.reset()
         self.assertEqual(self.game.voice_remaining(plan), 0)
 
@@ -349,6 +355,98 @@ class ClimbTests(unittest.TestCase):
         self.game._launch((0.5, -0.866), 0.8, CARRY_POSES[0])
         self.assertEqual(self.game.snapshot()["turns"], 0)
         self.assertEqual(self.game.snapshot()["standing"], 0)
+
+    def test_release_speed_uses_elapsed_charge_and_changes_landing(self):
+        outcomes = {}
+        for mistake in (None, "overshoot", "undershoot"):
+            with self.subTest(mistake=mistake):
+                self.game.reset()
+                self.game.motion_rng.seed(7)
+                self.config["weather"] = False
+                with patch.object(self.game, "_choose_mistake", return_value=mistake):
+                    for _ in range(360):
+                        charging_since = self.game.charge_at
+                        self.game.advance(STEP)
+                        if self.game.turns:
+                            break
+                elapsed = self.game.run_clock - charging_since
+                speed = math.hypot(self.game.vx, self.game.vy - GRAVITY * STEP)
+                self.assertAlmostEqual(speed, MIN_SPEED + (MAX_SPEED - MIN_SPEED) * elapsed / CHARGE_TIME)
+                self.tick(1.6)
+                self.assertEqual(self.game.on_ledge, 1)
+                outcomes[mistake] = elapsed, self.game.x
+        for index in (0, 1):
+            self.assertLess(outcomes["undershoot"][index], outcomes[None][index])
+            self.assertLess(outcomes[None][index], outcomes["overshoot"][index])
+
+    def test_walking_past_platform_departure_loses_support(self):
+        with patch.object(self.game, "_choose_mistake", return_value="walk"):
+            for _ in range(360):
+                self.game.advance(STEP)
+                if self.game.on_ledge is None:
+                    break
+        self.assertIsNone(self.game.on_ledge)
+        self.assertEqual(self.game.turns, 0)
+        self.assertGreater(self.game.x, LEDGES[0].right)
+        self.assertGreater(self.game.y, LEDGES[0].surface(self.game.x))
+        self.assertIn("挪步走过头", self.game.snapshot()["notice"])
+
+    def test_edge_landing_wobbles_and_falls_before_counting_as_progress(self):
+        with patch.object(self.game, "_choose_mistake", return_value="edge"):
+            for _ in range(440):
+                self.game.advance(STEP)
+                if self.game.edge_balance:
+                    break
+        self.assertIsNotNone(self.game.edge_balance)
+        self.assertEqual(self.game.on_ledge, 1)
+        self.assertEqual(self.game.record_ledge, 0)
+        self.tick(0.23)
+        self.assertNotEqual(self.game.snapshot()["rotation"], 0)
+        self.tick(0.33)
+        self.assertIsNone(self.game.on_ledge)
+        self.assertLess(self.game.x, LEDGES[1].x)
+        self.assertIn("边缘没站稳", self.game.snapshot()["notice"])
+
+    def test_auto_vault_rotates_around_a_fixed_upper_platform_anchor(self):
+        self.config["weather"] = False
+        for _ in range(8 * 360):
+            self.game.advance(0.125)
+            if self.game.vault:
+                break
+        self.assertIsNotNone(self.game.vault)
+        vault = self.game.vault
+        target = LEDGES.index(vault.hit.ledge)
+        first = self.game.snapshot()
+        self.assertEqual(first["rod"][2:], (*vault.hit.point, True))
+        self.assertLess((first["x"] - vault.hit.x) * vault.side, 0)
+        while self.game.run_clock < vault.start + VAULT_TIME / 2:
+            self.game.advance(STEP)
+        mid = self.game.snapshot()
+        self.assertEqual(mid["rod"][2:], first["rod"][2:])
+        self.assertGreater(abs(mid["rotation"]), 2.8)
+        self.assertEqual(character_frame_name(mid), "tuck")
+        for _ in range(16):
+            self.game.advance(0.125)
+            if self.game.on_ledge is not None:
+                break
+        self.assertEqual(self.game.on_ledge, target)
+        self.assertGreater((self.game.x - vault.hit.x) * vault.side, 0)
+
+    def test_game_character_animates_through_a_real_jump(self):
+        character = ClimbCharacter(Path(config.WEB_DIR) / "assets" / "climb")
+        frames = {}
+        for _ in range(4 * 120):
+            self.game.advance(STEP)
+            state = self.game.snapshot()
+            phase, _ = state["animation"]
+            frames.setdefault(phase, set()).add(character_frame_name(state))
+            self.assertIsNotNone(character.frame(state).image.getbbox())
+        self.assertGreaterEqual(len(frames["charge"]), 3)
+        self.assertGreaterEqual(len(frames["launch"]), 3)
+        self.assertGreaterEqual(len(frames["land"]), 3)
+        right = character.frames["charge", 1]
+        left = character.frames["charge", -1]
+        self.assertEqual(right.cuffs[0], (-left.cuffs[0][0], left.cuffs[0][1]))
 
     def test_rod_hits_wall_before_the_basin_and_transfers_force(self):
         ledge = LEDGES[1]
@@ -642,6 +740,37 @@ class RoutesTests(unittest.IsolatedAsyncioTestCase):
         finally:
             stream.close()
             await socket.close()
+
+    async def test_browser_source_overlays_the_avatar_without_native_preview(self):
+        self.app.cfg['live2d'].update(enabled=True, overlay_in_broadcast=True, model_file='model.model3.json')
+        self.app.cfg['climb'].update(avatar_enabled=True, avatar_x=0.5, avatar_y=0.5)
+        broadcast = self.app.broadcast
+        layer = np.full((60, 60, 4), (230, 20, 232, 255), np.uint8)
+        broadcast.overlay = Mock()
+        broadcast.overlay.frame.return_value = layer
+        broadcast._overlay_model = broadcast._model_key()
+        self.assertFalse(broadcast.capture.previewing)
+        stream = await self.client.get('/api/climb/stream.mjpg')
+
+        async def center_pixel():
+            marker = await stream.content.readuntil(b'\r\n')
+            self.assertEqual(marker.strip(), b'--frame')
+            await stream.content.readuntil(b'\r\n')
+            length = int((await stream.content.readuntil(b'\r\n')).split(b':')[1])
+            self.assertEqual(await stream.content.readexactly(2), b'\r\n')
+            data = await stream.content.readexactly(length)
+            self.assertEqual(await stream.content.readexactly(2), b'\r\n')
+            frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+            return frame[frame.shape[0] // 2, frame.shape[1] // 2]
+
+        try:
+            np.testing.assert_allclose(await center_pixel(), layer[0, 0, :3], atol=8)
+            self.app.cfg['climb']['avatar_enabled'] = False
+            async with asyncio.timeout(3):
+                while np.allclose(await center_pixel(), layer[0, 0, :3], atol=8):
+                    pass
+        finally:
+            stream.close()
 
     async def test_voice_waits_for_engine_without_stalling_the_scene(self):
         self.app.engine_ready.clear()

@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 import json
+import logging
 import math
 import random
 from pathlib import Path
@@ -12,7 +13,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 from climb import (FOLLOW_EFFECTS, HEIGHT, HELP_GIFTS, LEDGES, NITRO_BURN, POWER_GIFTS,
-                   ROCKET_BURN, SABOTAGE_GIFTS, TITLE, WIDTH, clamp)
+                   ROCKET_BURN, SABOTAGE_GIFTS, TITLE, TURN_CENTER_Y, WIDTH, clamp, rotate_offset)
+from climb_character import ClimbCharacter, free_hand_weight
 from climb_course import (CHECKPOINTS, CONSTRUCTION_MODELS, CONSTRUCTION_PROFILE,
                           LANDMARKS, WATER_Y, ledge_indices)
 from climb_landmarks import architecture_faces, ledge_faces
@@ -33,6 +35,7 @@ WEATHER_COLORS = {"clear": SAGE, "tail": GOLD, "head": CORAL, "gusty": GOLD,
                   "storm": ICE, "fog": SOFT, "blizzard": ICE}
 WIND_COLORS = {"tail": (198, 214, 190), "head": (232, 188, 168), "gusty": (216, 218, 208),
                "storm": (180, 198, 210), "blizzard": (232, 240, 244)}
+log = logging.getLogger(__name__)
 ICON_SIZE = 18
 GIFT_ROW_H = 22
 THRUST_GROW = 0.22
@@ -124,9 +127,7 @@ class ClimbScene:
             name: ImageEnhance.Brightness(value).enhance(0.46).resize((220, 630), Image.Resampling.LANCZOS)
             for name, value in self.material.items() if name not in {"steel", "wood", "scaffold"}
         }
-        original = Image.open(self.assets / "rig-body.webp").convert("RGBA")
-        original.thumbnail((225, 202), Image.Resampling.LANCZOS)
-        self.players = {1: original, -1: ImageOps.mirror(original)}
+        self.character = ClimbCharacter(self.assets)
         self.gift_icons = {}
         icons = self.assets / "gifts"
         manifest = icons / "icons.json"
@@ -483,9 +484,15 @@ class ClimbScene:
         bgr = cv2.cvtColor(np.asarray(self.render()), cv2.COLOR_RGB2BGRA)
         return cv2.resize(bgr, (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR)
 
-    def jpeg(self):
-        bgr = cv2.cvtColor(np.asarray(self.render()), cv2.COLOR_RGB2BGR)
-        ok, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 86])
+    def jpeg(self, avatar=None):
+        pixels = np.asarray(self.render())
+        frame = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGRA if avatar else cv2.COLOR_RGB2BGR)
+        if avatar:
+            try:
+                avatar.apply(frame)
+            except (TypeError, ValueError, cv2.error) as error:
+                log.debug("攀爬浏览器源皮套合成失败：%s", error)
+        ok, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 86])
         return data.tobytes() if ok else b""
 
     @lru_cache(maxsize=192)
@@ -794,43 +801,59 @@ class ClimbScene:
 
     def _player(self, frame, draw, state, x, y):
         facing = state["facing"]
-        crouch = state["crouch"]
-        sprite = self._player_sprite(facing, round(crouch * 8))
-        bob = math.sin(state["clock"] * 6) * (1 if state["standing"] is not None else 2)
-        if state["charging"]:
-            bob += state["power"] * 6
+        rotation = state["rotation"]
+        character = self.character.frame(state)
+        sprite = character.image
         if state["standing"] is not None:
             draw.ellipse((x - 62, y - 8, x + 58, y + 7), fill=(78, 67, 50))
         if state["rocket"]:
             self._thruster_flames(frame, draw, state, x, y, state["rocket"], big=True)
         elif state["nitro"]:
             self._thruster_flames(frame, draw, state, x, y, state["nitro"])
-        _paste(frame, sprite, x - sprite.width * (0.52 if facing == 1 else 0.48), y - sprite.height + bob)
-        cold = clamp((4 - state["temperature_c"]) / 15, 0, 1)
-        age = state["clock"] % 1.82
-        if cold and age < 0.74:
-            opacity = cold * math.sin(math.pi * age / 0.74)
-            mask = self.breath.getchannel("A").point([round(alpha * opacity) for alpha in range(256)])
-            face_x = x + facing * (45 + age * 30)
-            face_y = y - sprite.height * 0.78 + bob - age * 15
-            frame.paste(self.breath, (round(face_x - 13), round(face_y - 13)), mask)
+        def screen_point(point):
+            dx, dy = rotate_offset(point[0], point[1] + TURN_CENTER_Y, rotation)
+            return x + dx, y - TURN_CENTER_Y + dy
+
+        sprite_x, sprite_y = screen_point((0, sprite.height / 2 - self.character.pivot_y))
+        if rotation:
+            sprite = sprite.rotate(-math.degrees(rotation), resample=Image.Resampling.BICUBIC, expand=True)
         cx, cy = state["camera"]
         wx, wy, ax, ay, contact = state["rod"]
         hx, hy, tx, ty = wx - cx, wy - cy, ax - cx, ay - cy
         rod_length = max(1, math.hypot(tx - hx, ty - hy))
         dx, dy = (tx - hx) / rod_length, (ty - hy) / rod_length
         nx, ny = -dy, dx
-        shoulder = (x + facing * 24, y - 135 + 37 * crouch + bob)
-        elbow = (x + facing * (43 - 28 * crouch), y - 111 + 51 * crouch + dy * 13 + bob)
-        cuff = (hx - dx * 9, hy - dy * 9)
-        arm = [shoulder, elbow, cuff]
-        draw.line(arm, fill=(25, 29, 45), width=15, joint="curve")
-        draw.line(arm, fill=(45, 52, 82), width=11, joint="curve")
-        draw.line((cuff, (hx, hy)), fill=(235, 225, 222), width=12)
+        other_x, other_y = hx + dx * min(25, rod_length * 0.38), hy + dy * min(25, rod_length * 0.38)
+        free = free_hand_weight(state)
+        if free:
+            if state["finished"]:
+                wave = math.sin(state["clock"] * 16)
+                reach = (facing * (62 + 8 * wave), -165 + 5 * wave)
+            else:
+                reach = (-facing * 28, -105 + 12 * math.sin(state["clock"] * 19))
+            rx, ry = screen_point(reach)
+            other_x += (rx - other_x) * free
+            other_y += (ry - other_y) * free
+        bend = rotate_offset(-facing * 0.30, 1, rotation)
+        self._sleeve(draw, screen_point(character.cuffs[1]), (other_x, other_y), bend, far=True)
+        _paste(frame, sprite, sprite_x - sprite.width / 2, sprite_y - sprite.height / 2)
+        cold = clamp((4 - state["temperature_c"]) / 15, 0, 1)
+        age = state["clock"] % 1.82
+        if cold and age < 0.74 and abs(rotation) < 0.2:
+            opacity = cold * math.sin(math.pi * age / 0.74)
+            mask = self.breath.getchannel("A").point([round(alpha * opacity) for alpha in range(256)])
+            face_x, face_y = screen_point(character.face)
+            face_x += facing * age * 30
+            face_y -= age * 15
+            frame.paste(self.breath, (round(face_x - 13), round(face_y - 13)), mask)
+        self._sleeve(draw, screen_point(character.cuffs[0]), (hx, hy), bend)
         draw.line((hx, hy, tx, ty), fill=(62, 43, 32), width=10)
         draw.line((hx, hy - 1, tx, ty - 1), fill=(164, 112, 59), width=6)
         draw.line((hx, hy - 3, tx, ty - 3), fill=(223, 171, 99), width=2)
-        draw.ellipse((hx - 6, hy - 7, hx + 6, hy + 7), fill=(239, 195, 170), outline=(149, 111, 102))
+        hand_angle = math.atan2(dy, dx)
+        if rod_length > 23 or free:
+            self._hand(draw, other_x, other_y, hand_angle, free)
+        self._hand(draw, hx, hy, hand_angle)
         if contact and state["rod_normal"]:
             normal_x, normal_y = state["rod_normal"]
             rim_x, rim_y = -normal_y, normal_x
@@ -863,6 +886,35 @@ class ClimbScene:
                 px, py = x - facing * (78 + 16 * i), y - 70 + math.sin(w) * 33 + i * 6
                 draw.ellipse((px - 6, py - 3, px + 6, py + 3), fill=(181, 198, 185))
                 draw.polygon([(px - 3, py), (px - 10, py - 4), (px - 10, py + 4)], fill=(155, 171, 159))
+
+    @staticmethod
+    def _sleeve(draw, shoulder, hand, bend, *, far=False):
+        sx, sy = shoulder
+        hx, hy = hand
+        distance = math.hypot(hx - sx, hy - sy)
+        if distance < 7:
+            return
+        curve = clamp(16 - distance * 0.12, 4, 13)
+        ex, ey = (sx + hx) / 2 + bend[0] * curve, (sy + hy) / 2 + bend[1] * curve
+        reach = max(1, math.hypot(hx - ex, hy - ey))
+        cuff = (hx + (ex - hx) * 8 / reach, hy + (ey - hy) * 8 / reach)
+        arm = [shoulder, (ex, ey), cuff]
+        draw.line(arm, fill=(19, 23, 41), width=11 if far else 13, joint="curve")
+        draw.line(arm, fill=(42, 49, 75) if far else (52, 61, 99), width=8 if far else 10, joint="curve")
+        draw.line((cuff, hand), fill=(232, 222, 217), width=10)
+        draw.ellipse((cuff[0] - 2, cuff[1] - 2, cuff[0] + 2, cuff[1] + 2), fill=(252, 240, 231))
+
+    @staticmethod
+    def _hand(draw, x, y, angle, opening=0):
+        draw.ellipse((x - 5, y - 6, x + 5, y + 6), fill=(239, 195, 170), outline=(141, 99, 92))
+        if opening > 0.4:
+            for offset in (-3, 0, 3):
+                draw.line((x + offset, y - 2, x + offset * 1.8, y - 6 - opening * 4),
+                          fill=(240, 201, 178), width=2)
+        else:
+            dx, dy = rotate_offset(4, 0, angle)
+            draw.line((x - dx - dy * 0.45, y - dy + dx * 0.45,
+                       x + dx - dy * 0.45, y + dy + dx * 0.45), fill=(188, 134, 119), width=1)
 
     def _thruster_flames(self, frame, draw, state, x, y, remaining, big=False):
         total = ROCKET_BURN if big else NITRO_BURN
@@ -972,14 +1024,6 @@ class ClimbScene:
             streak = 4 + round(5 * fade)
             fx.line((px, py, px - math.cos(angle) * streak, py - math.sin(angle) * streak),
                     fill=(*color, round(30 + 220 * fade * power)), width=2)
-
-    @lru_cache(maxsize=18)
-    def _player_sprite(self, facing, crouch):
-        sprite = self.players[facing]
-        if not crouch:
-            return sprite
-        height = round(sprite.height * (1 - 0.025 * crouch))
-        return sprite.resize((sprite.width, height), Image.Resampling.LANCZOS)
 
     def _rescue(self, draw, state, x, cy):
         y = min(HEIGHT - 38, WATER_Y - cy)
@@ -1119,7 +1163,8 @@ class ClimbScene:
         self._gift_panel(draw, frame, 83, state)
         if state["notice"]:
             notice = state["notice"]
-            accent = CORAL if any(word in notice for word in ("打滑", "掉回下层", "落水到底", "没够到", "逆风", "捣乱")) else GOLD
+            accent = CORAL if any(word in notice for word in (
+                "打滑", "掉回下层", "落水到底", "没够到", "逆风", "捣乱", "过头", "力气不够", "没站稳", "快翻了")) else GOLD
             right = max(281, 54 + round(draw.textlength(notice, font=_font(18))))
             draw.rounded_rectangle((26, 619, right, 661), radius=8, fill=INK)
             draw.rounded_rectangle((26, 619, 31, 661), radius=2, fill=accent)
@@ -1129,6 +1174,9 @@ class ClimbScene:
             draw.rounded_rectangle((x, y, x + 285, y + 9), radius=4, fill=(63, 64, 54))
             draw.rounded_rectangle((x, y, x + max(6, round(285 * state["power"])), y + 9),
                                    radius=4, fill=GOLD)
+            _text(draw, (640, 675), f"{state['motion']} · 蓄力 {state['power']:.0%}", 15, GOLD, "mm")
+        elif state["motion"]:
+            _text(draw, (640, 675), state["motion"], 15, PALE, "mm")
         if state["finished"]:
             draw.rounded_rectangle((455, 270, 825, 418), radius=14, fill=INK, outline=GOLD, width=2)
             _text(draw, (640, 318), "大肥鱼爬出海了", 29, PALE, "mm")

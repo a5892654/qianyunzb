@@ -69,6 +69,7 @@ let typingHandLayer = null;
 function renderLive2DFrame(view = {}) {
   const error = window.live2dOverlayState.error || errBox.textContent;
   if (error) return {error};
+  if (app.renderer.gl?.isContextLost()) return {error: 'Live2D WebGL 渲染上下文丢失'};
   if (!CFG?.enabled || !model) return {ready: false};
   office = view.office || null;
   // 先让模型按最终取景绘制，再读取 PNG，避免半身裁切损失一半像素。
@@ -125,7 +126,16 @@ window.connectLive2DFrameStream = url => {
       ws.send(framePacket);
     } catch (error) { ws.send(JSON.stringify({error: 'Live2D 原始帧读取失败：' + error.message})); }
   };
-  return true;
+  return new Promise(resolve => {
+    const finish = connected => {
+      clearTimeout(timer);
+      if (!connected) ws.close();
+      resolve(connected);
+    };
+    const timer = setTimeout(() => finish(false), 1600);
+    ws.onopen = () => finish(true);
+    ws.onerror = () => finish(false);
+  });
 };
 
 // 无窗口渲染校验用：强制画布尺寸并重排（隐藏标签页里 ticker 不跑，resize 事件不生效）。

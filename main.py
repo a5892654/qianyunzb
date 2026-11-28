@@ -1236,6 +1236,7 @@ def build_web(app: App):
             app.schedule.refresh_auto_timer()
         if "live2d" in patch:
             app.push("l2d_config", {})
+        if "live2d" in patch or "avatar_enabled" in patch.get("climb", {}):
             await app.broadcast.refresh_overlay()
         if "rice_counter" in patch:
             if not app.cfg["rice_counter"].get("enabled") and app.dt:

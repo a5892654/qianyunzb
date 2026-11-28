@@ -21,6 +21,7 @@ STEP = 1 / 120
 GUST_DELAY = 43
 ROUND_BREAK = 7.0
 MIN_SPEED, MAX_SPEED = 250, 675
+CHARGE_TIME = 0.94
 BODY_RADIUS = 26
 START_X = 430
 BRACE_TIME = 2.86
@@ -29,6 +30,16 @@ TERRAIN_BRACE_TIME = {"折返栈道": 2.71, "贴壁窄台": 3.03, "断崖横沟"
                       "错层挑檐": 3.11, "长台转角": 2.53}
 REACTION_LIFETIME = 10
 GRIP_X, GRIP_Y = 66, 109
+TURN_CENTER_Y = 68
+VAULT_TIME = 0.86
+VAULT_REACH = 176
+BALANCE_TIME = 0.52
+MOVE_SPEED = 112
+INTRO_LEDGE_LIMIT = 8
+MISTAKE_CHANCE = 0.12
+MISTAKE_SPACING = 9
+MOVES = {"jump": "撑杆跳", "high": "高抛撑跳", "cross": "横向跨跳", "vault": "撑杆翻越",
+         "scoot": "撑杆挪步", "rim": "勾边拉起", "balance": "边缘失衡"}
 CARRY_POSES = ((-0.46, 0.78), (-1.52, 0.74), (-2.65, 0.66), (2.28, 0.64), (1.03, 0.57),
                (0.12, 0.33), (1.10, 0.33), (-1.52, 0.33), (2.90, 0.33), (2.95, 0.10))
 TIGHT_CARRY_POSES = CARRY_POSES + tuple((angle, length)
@@ -85,6 +96,30 @@ class RimGrab:
     start: float
 
 
+@dataclass(frozen=True, slots=True)
+class Shot:
+    aim: tuple[float, float]
+    charge: float
+    pose: tuple[float, float]
+
+
+@dataclass(frozen=True, slots=True)
+class Vault:
+    hit: Contact
+    start: float
+    from_angle: float
+    to_angle: float
+    radius: float
+    side: int
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeBalance:
+    start: float
+    from_x: float
+    side: int
+
+
 def validate_settings(values):
     if not isinstance(values, dict) or set(values) - DEFAULTS.keys():
         raise ValueError("攀爬互动设置无效")
@@ -128,6 +163,11 @@ def direction(x, y):
     return (x / length, y / length) if length > 1 else (0.7, -0.714)
 
 
+def rotate_offset(x, y, angle):
+    c, s = math.cos(angle), math.sin(angle)
+    return x * c - y * s, x * s + y * c
+
+
 class Climb:
     def __init__(self, settings):
         self.settings = settings
@@ -138,6 +178,7 @@ class Climb:
         self.round_number = 1
         self.voice_epoch = 0
         self.auto = True
+        self.motion_rng = random.Random()
         self.effects = {}
         self.reset()
 
@@ -171,8 +212,14 @@ class Climb:
             self.result_left = 0.0
             self.auto_at = 1.1
             self.landed_at = 0.0
+            self.landing_force = 0.0
             self.brace = None
             self.rim_grab = None
+            self.vault = None
+            self.edge_balance = None
+            self.move = None
+            self.mistake = None
+            self.last_random_mistake = -100
             self.release_angle = -0.8
             self.rod_length = 134
             self.carry_pose = CARRY_POSES[0]
@@ -185,9 +232,10 @@ class Climb:
             self.gust = self.planned_gust = 0
             self.gift_wind = 0
             self.flight_steps = 0
+            self.rod_release_step = 0
             self.flight_since = 0.0
             self.stuck_tries = 0
-            self.seen_gusts = set()
+            self.seen_wind_zones = set()
             self.misses = 0
             self.slips = 0
             self.learned_grips = set()
@@ -263,7 +311,7 @@ class Climb:
     def _power(self):
         if self.charge_at is None:
             return 0.0
-        return clamp((self.run_clock - self.charge_at) / 0.94, 0.08, 1)
+        return clamp((self.run_clock - self.charge_at) / CHARGE_TIME, 0, 1)
 
     def _target(self):
         index = min(len(LEDGES) - 1, self.last_ledge + 1)
@@ -289,6 +337,7 @@ class Climb:
         self.brace = None
         self.on_ledge = None
         self.flight_steps = 0
+        self.rod_release_step = 0
         self.flight_since = self.run_clock
         self.stuck_tries = 0
         self.charge_at = None
@@ -380,6 +429,7 @@ class Climb:
         self.cup_at = hit.point
         self.cup_block = hit
         self.vx = self.vy = 0.0
+        self.move = "rim"
         self._record_rod_hit(hit)
         self._notice("吸盘勾到了岩沿")
         if self.replan:
@@ -422,6 +472,7 @@ class Climb:
                     self._cue("刚刚跳出去却没够到目标，落回低处重试", "尴尬")
         self.x = clamp(self.x, ledge.x + BODY_RADIUS, ledge.right - BODY_RADIUS)
         self.y = ledge.surface(self.x)
+        self.landing_force = clamp(self.vy / 540, 0, 1)
         self.vx = self.vy = 0.0
         self.on_ledge = index
         self.landed_at = self.run_clock
@@ -439,6 +490,9 @@ class Climb:
         self.stuck_tries = 0
         self.brace = None
         self.rim_grab = None
+        self.vault = None
+        self.edge_balance = None
+        self.move = self.mistake = None
         self.cup_at = None
         self.cup_block = None
         self.auto_plan = None
@@ -499,7 +553,7 @@ class Climb:
                 return None
             if self.reposition_to is not None:
                 delta = self.reposition_to - self.x
-                remaining = abs(delta) / 112
+                remaining = abs(delta) / MOVE_SPEED
                 side = "右" if delta > 0 else "左"
                 fact = f"正在往{side}移到新的支点，准备换个角度发力"
             else:
@@ -596,46 +650,123 @@ class Climb:
                 target = plank["ledge"]
                 landing_x = target.center
             weather = self._active_weather()
-            self.planned_gust = (self.gust if weather.gust or self.last_ledge in self.seen_gusts
+            wind_zone = self._rock_underfoot().chapter
+            self.planned_gust = (self.gust if weather.gust or wind_zone in self.seen_wind_zones
                                  or "guidance" in self.effects else 0)
-            shot = self._select_shot(target, landing_x)
+            move = self._choose_move(target, landing_x) if target is route_target else "jump"
+            shot = self._select_shot(target, landing_x, move=move)
             if shot is None and target is not route_target:
                 target, landing_x = route_target, route_x
                 shot = self._select_shot(target, landing_x)
             if shot is None:
                 self._start_reposition()
                 return
-            vx, vy, speed, pose = shot
-            power = (speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED)
-            self.auto_plan = (direction(vx, vy), power, pose)
             self.flight_target = target
+            self.move = move
+            self.mistake = self._choose_mistake(shot, target)
+            if self.mistake == "walk":
+                ledge = self._rock_underfoot()
+                self._start_reposition(ledge.right + 7 if self.facing > 0 else ledge.x - 7)
+                return
+            if self.mistake == "edge":
+                risky = self._select_shot(target, landing_x, edge=True)
+                if risky is None:
+                    self.mistake = None
+                else:
+                    self.move, shot = "jump", risky
+            if self.mistake in ("overshoot", "undershoot"):
+                change = self.motion_rng.uniform(0.18, 0.24) * (1 if self.mistake == "overshoot" else -1)
+                charge = self._charge_duration(shot.charge / CHARGE_TIME + change)
+                shot = Shot(shot.aim, charge, shot.pose)
+            if self.mistake:
+                self.move = "jump"
+            self.auto_plan = shot
             self.charge_at = self.run_clock
-        aim, power, pose = self.auto_plan
-        if self._power() >= power:
-            self._launch(aim, power, pose)
+        shot = self.auto_plan
+        if self.run_clock - self.charge_at + STEP * 1e-5 >= shot.charge:
+            self._launch(shot.aim, self._power(), shot.pose)
             self.auto_plan = None
+            if self.mistake in ("overshoot", "undershoot") and not self.replan:
+                over = self.mistake == "overshoot"
+                self.replan = True
+                self.boost_at = self.run_clock + (0.75 if over else 0.45)
+                self._notice("蓄力太久 · 飞过头了" if over else "出杆太早 · 力气不够")
+                self._cue("蓄力太久，出杆后冲过了预定落点" if over else "出杆太早，蓄力不足，跳不到预定落点", "惊讶")
 
-    def _start_reposition(self):
+    def _choose_move(self, target, landing_x):
+        if self.last_ledge < 5 or self.reposition_attempt or self.last_ledge < self.record_ledge:
+            return "jump"
+        gap = abs(landing_x - self.x)
+        roll = self.motion_rng.random()
+        if roll < 0.29 and 130 < gap < 330:
+            return "vault"
+        if roll < 0.47 and gap > 190:
+            return "cross"
+        if roll < 0.64 and (target.width < 150 or self.y - target.y > 125):
+            return "high"
+        return "jump"
+
+    def _choose_mistake(self, shot, target):
+        if (self.last_ledge < INTRO_LEDGE_LIMIT or self.last_ledge != self.record_ledge or self.on_ledge < 0
+                or self.reposition_attempt or self.last_ledge - self.last_random_mistake < MISTAKE_SPACING
+                or target is not LEDGES[self.last_ledge + 1]
+                or self.effects.keys() & {"guidance", "magnet", "oil", "squall"}
+                or self.motion_rng.random() >= MISTAKE_CHANCE):
+            return None
+        choices = ["undershoot", "edge"]
+        if shot.charge <= CHARGE_TIME * 0.77 and abs(shot.aim[0]) > 0.20:
+            choices.append("overshoot")
+        if self._rock_underfoot().width >= 124:
+            choices.append("walk")
+        self.last_random_mistake = self.last_ledge
+        return self.motion_rng.choice(choices)
+
+    def _start_reposition(self, destination=None):
         ledge = self._rock_underfoot()
         if ledge is None:
             return
         spans = (0.50, 0.20, 0.80, 0.36, 0.64)
-        self.reposition_to = clamp(ledge.x + ledge.width * spans[self.reposition_attempt % len(spans)],
-                                   ledge.x + BODY_RADIUS, ledge.right - BODY_RADIUS)
+        if destination is None:
+            destination = clamp(ledge.x + ledge.width * spans[self.reposition_attempt % len(spans)],
+                                ledge.x + BODY_RADIUS, ledge.right - BODY_RADIUS)
+        self.reposition_to = destination
         self.reposition_attempt += 1
         self.brace = None
+        self.cup_at = None
+        self.cup_block = None
+        self.move = "scoot"
 
     def _reposition(self, ledge):
         delta = self.reposition_to - self.x
-        self.x += clamp(delta, -112 * STEP, 112 * STEP)
+        side = 1 if delta > 0 else -1
+        self.facing = side
+        phase = (self.run_clock * 3) % 1
+        speed = MOVE_SPEED * (0.62 + 0.38 * (1 - math.cos(2 * math.pi * phase)))
+        self.x += clamp(delta, -speed * STEP, speed * STEP)
         self.y = ledge.surface(self.x)
-        self._seek_cup(ledge)
+        if self.mistake == "walk" and not ledge.x <= self.x <= ledge.right:
+            self._drop_from_edge(side, speed * 1.18, "挪步走过头 · 滑下平台",
+                                 "在平台上挪步时没及时停住，盆沿越过了边缘，已经滑下去")
+            return
+        if phase >= 0.64:
+            self.cup_block = None
+        grip = self._grip()
+        x = clamp(self.x + side * (32 - 54 * phase), ledge.x + 6, ledge.right - 6)
+        if phase < 0.64 and not self.cup_block:
+            self.cup_block = cup_contact(grip, (x, ledge.surface(x) + 6),
+                                         extra=ledge if self.on_ledge < 0 else None)
+        self.cup_at = self.cup_block.point if self.cup_block else (x, ledge.surface(x) - 17)
         if abs(delta) < 1.5:
             self.reposition_to = None
+            self.move = None
             self.landed_at = self.run_clock - 1.8
             self.auto_at = self.run_clock + 0.44
 
-    def _select_shot(self, target, landing_x):
+    @staticmethod
+    def _charge_duration(power):
+        return min(CHARGE_TIME, round(clamp(power, 0, 1) * CHARGE_TIME / STEP) * STEP)
+
+    def _select_shot(self, target, landing_x, *, move="jump", edge=False):
         options = []
         left, right = target.landing_bounds(260)
         aims = (landing_x, target.center, left + 4, right - 4)
@@ -647,24 +778,34 @@ class Climb:
             times = (i / 48 for i in range(20, 79))
             poses = TIGHT_CARRY_POSES
             min_descent = 28
-        times = tuple(times)
+        if edge:
+            # A sloppy crossing tends to graze the near lip before reaching the middle.
+            aims = (left + 4,) if self.x < target.center else (right - 4,)
+        times = tuple(round(t / STEP) * STEP for t in times)
+        preferred_lift, preferred_time = {"high": (533, 1.25), "vault": (548, 1.28),
+                                          "cross": (437, 0.86)}.get(move, (473, 1.04))
         for aim_x in aims:
             dx, dy = aim_x - self.x, target.surface(aim_x) - self.y
             for t in times:
-                drift = self.planned_gust * max(0, t - GUST_DELAY * STEP) ** 2 / 2
-                vx, vy = (dx - drift) / t - self.wind * t / 2, dy / t - GRAVITY * t / 2
+                gust_time = max(0, t - GUST_DELAY * STEP)
+                drift = self.planned_gust * gust_time * (gust_time + STEP) / 2
+                vx = (dx - drift) / t - self.wind * (t + STEP) / 2
+                vy = dy / t - GRAVITY * (t + STEP) / 2
                 speed = math.hypot(vx, vy)
                 push, pull = self._contact_forces(vx, vy)
                 if (vy + GRAVITY * t > min_descent and MIN_SPEED <= speed <= MAX_SPEED - 12
                         and push > 0 and abs(pull) <= push * 1.65):
-                    score = abs(vy + 473) + abs(aim_x - target.center) * 0.28 + abs(t - 1.04) * 68
+                    score = abs(vy + preferred_lift) + abs(aim_x - target.center) * 0.28 + abs(t - preferred_time) * 68
                     options.append((score, vx, vy, speed, t))
         for _, vx, vy, speed, t in sorted(options):
+            charge = self._charge_duration((speed - MIN_SPEED) / (MAX_SPEED - MIN_SPEED))
+            scale = (MIN_SPEED + (MAX_SPEED - MIN_SPEED) * charge / CHARGE_TIME) / speed
+            vx, vy = vx * scale, vy * scale
             landing_step = self._clear_arc(vx, vy, t, target)
             if landing_step:
                 for pose in poses:
                     if self._clear_cup_arc(vx, vy, landing_step, pose):
-                        return vx, vy, speed, pose
+                        return Shot(direction(vx, vy), charge, pose)
         return None
 
     def _contact_forces(self, vx, vy):
@@ -736,13 +877,32 @@ class Climb:
 
     def _grip(self):
         ox, oy = self._grip_offset()
+        angle = self._body_rotation()
+        if angle:
+            ox, oy = rotate_offset(ox, oy + TURN_CENTER_Y, angle)
+            oy -= TURN_CENTER_Y
         return self.x + ox, self.y + oy
 
     def _grip_offset(self):
         fold = 0.0 if self.on_ledge is not None else carry_blend(self.flight_steps * STEP * 1.75)
         if self.rim_grab is not None:
             fold *= 1 - clamp((self.run_clock - self.rim_grab.start) / 0.54, 0, 1)
+        if self.vault:
+            t = (self.run_clock - self.vault.start) / VAULT_TIME
+            fold += (1 - fold) * clamp(min(t, 1 - t) / 0.17, 0, 1)
         return self.facing * (GRIP_X - 60 * fold), -GRIP_Y + 68 * fold
+
+    def _body_rotation(self):
+        if self.vault:
+            progress = (self.run_clock - self.vault.start) / VAULT_TIME
+            spin = clamp((progress - 0.14) / 0.72, 0, 1)
+            return math.remainder(self.vault.side * math.tau * spin * spin * (3 - 2 * spin), math.tau)
+        if self.edge_balance:
+            t = clamp((self.run_clock - self.edge_balance.start) / BALANCE_TIME, 0, 1)
+            return self.edge_balance.side * (0.48 * t * t + 0.19 * math.sin(t * math.tau * 1.5))
+        if self.reposition_to is not None:
+            return self.facing * (0.06 + 0.10 * math.sin(self.run_clock * math.tau * 3))
+        return 0.0
 
     def _flying_grip(self, x, y, time):
         fold = carry_blend(time * 1.75)
@@ -810,6 +970,8 @@ class Climb:
 
     def _rod(self):
         hx, hy = self._grip()
+        if self.vault:
+            return hx, hy, *self.vault.hit.point, True
         if self.rim_grab is not None:
             return hx, hy, *self.rim_grab.hit.point, True
         if self.brace is not None:
@@ -825,7 +987,7 @@ class Climb:
     def _air_rod(self):
         grip = self._grip()
         desired = carry_tip(grip, self.facing, self.release_angle, self.rod_length, self.carry_pose,
-                            self.flight_steps * STEP)
+                            (self.flight_steps - self.rod_release_step) * STEP)
         start = self.cup_at or grip
         plank = self.effects.get("step", {}).get("ledge")
         hit = cup_contact(start, desired, extra=plank)
@@ -842,9 +1004,114 @@ class Climb:
         self.replan = True
         self._record_rod_hit(hit)
 
+    def _try_vault(self):
+        target = self.flight_target
+        if (self.move != "vault" or self.rod_release_step or self.replan or target is None
+                or not -95 <= self.vy <= 145 or not 55 < target.y - self.y < 110):
+            return False
+        side = 1 if self.x < target.x else -1
+        edge = target.x if side > 0 else target.right
+        if not 2 < (edge - self.x) * side < 83 or self.vx * side <= 25:
+            return False
+        anchor_x = edge + side * 14
+        grip = self._grip()
+        hit = cup_contact(self.cup_at or grip, (anchor_x, target.surface(anchor_x) + 8))
+        if (hit is None or hit.ledge is not target or hit.ny > -0.7
+                or math.dist(grip, hit.point) > VAULT_REACH):
+            return False
+        dx, dy = self.x - hit.x, self.y - TURN_CENTER_Y - hit.y
+        radius = math.hypot(dx, dy)
+        if radius > VAULT_REACH - 27:
+            return False
+        landing_x = clamp(hit.x + side * 53, target.x + BODY_RADIUS, target.right - BODY_RADIUS)
+        start = math.atan2(dy, dx)
+        offset = landing_x - hit.x
+        end = math.atan2(-math.sqrt(radius * radius - offset * offset), offset)
+        # Reject swings that would clip another solid surface above the landing.
+        nearby = tuple(LEDGES[i] for i in obstacle_indices(hit.y - radius - 95, max(self.y, target.y)))
+        for sample in range(1, 13):
+            angle = start + (end - start) * sample / 12
+            x = hit.x + radius * math.cos(angle)
+            y = hit.y + radius * math.sin(angle) + TURN_CENTER_Y
+            for ledge in nearby:
+                if ledge.x - BODY_RADIUS < x < ledge.right + BODY_RADIUS:
+                    rim = ledge.surface(clamp(x, ledge.x, ledge.right))
+                    if y > rim and y - 31 < ledge.underside(rim):
+                        return False
+        self.vault = Vault(hit, self.run_clock, start, end, radius, side)
+        self.cup_at = hit.point
+        self.cup_block = hit
+        self.vx = self.vy = 0.0
+        self._record_rod_hit(hit)
+        self._notice("吸盘撑住上层 · 翻身过台")
+        self._cue("吸盘压住了上一层的台沿，大肥鱼借着固定支点翻身越过平台边缘", "惊喜")
+        return True
+
+    def _swing_vault(self):
+        vault = self.vault
+        t = clamp((self.run_clock - vault.start) / VAULT_TIME, 0, 1)
+        eased = t * t * (3 - 2 * t)
+        angle = vault.from_angle + (vault.to_angle - vault.from_angle) * eased
+        self.x = vault.hit.x + vault.radius * math.cos(angle)
+        self.y = vault.hit.y + vault.radius * math.sin(angle) + TURN_CENTER_Y
+        self.best_y = min(self.best_y, self.y)
+        if t >= 1:
+            self._release_vault()
+
+    def _release_vault(self):
+        vault, self.vault = self.vault, None
+        hx, hy = self._grip()
+        dx, dy = vault.hit.x - hx, vault.hit.y - hy
+        self.release_angle = math.atan2(dy, dx * self.facing)
+        self.rod_length = math.hypot(dx, dy)
+        self.carry_pose = (-1.52, 0.24)
+        self.cup_block = None
+        self.rod_release_step = self.flight_steps
+        self.vx, self.vy = vault.side * 12, 78
+
+    def _balance_at_edge(self, index, ledge, left, right):
+        side = -1 if self.x - left < right - self.x else 1
+        self.edge_balance = EdgeBalance(self.run_clock, self.x, side)
+        self.on_ledge = index
+        self.y = ledge.surface(self.x)
+        self.vx = self.vy = 0.0
+        self.cup_at = self.cup_block = None
+        self.move = "balance"
+        self._notice("落在边缘 · 盆快翻了")
+
+    def _wobble(self, ledge):
+        balance = self.edge_balance
+        t = clamp((self.run_clock - balance.start) / BALANCE_TIME, 0, 1)
+        edge = ledge.right if balance.side > 0 else ledge.x
+        self.x = balance.from_x + (edge + balance.side * 4 - balance.from_x) * t * t
+        self.y = ledge.surface(self.x)
+        self._seek_cup(ledge)
+        if t >= 1:
+            self._drop_from_edge(balance.side, 101, "边缘没站稳 · 翻下去了",
+                                 "盆落在平台的边缘，摇晃时重心越出了岩沿，没能站稳")
+
+    def _drop_from_edge(self, side, speed, notice, fact):
+        self.edge_balance = self.reposition_to = self.on_ledge = self.brace = None
+        self.cup_at = self.cup_block = None
+        self.release_angle, self.rod_length = -0.65, 126
+        self.carry_pose = (-1.52, 0.24)
+        self.vx, self.vy = side * speed, 46
+        self.y += 1
+        self.flight_steps = self.rod_release_step = 0
+        self.flight_since = self.run_clock
+        self.planned_gust = self.gust
+        self.replan = True
+        self.jets = max(self.jets, 1)
+        self.boost_at = self.run_clock + 0.25
+        self._notice(notice)
+        self._cue(fact, "惊讶")
+
     def _steer(self):
         target = self.flight_target
         if not self.replan or target is None or not self.jets or self.run_clock < self.boost_at:
+            return
+        if self.last_ledge >= INTRO_LEDGE_LIMIT and self.vy > 20 and self.y > target.y + 18:
+            self._aim_for_lower_ledge()
             return
         delta_x = target.center - self.x
         if abs(delta_x) < 95 and self.vy > 40 and 0 < self.y - target.y < 70:
@@ -863,6 +1130,28 @@ class Climb:
         if t > 0.22 and not left <= predicted <= right:
             error = target.center - predicted
             self._boost(*direction(error, -28), impulse=clamp(abs(error) / t, 42, 150))
+
+    def _aim_for_lower_ledge(self):
+        # Once the intended ledge is above the basin, use the spare burst to try a lower one.
+        gust = self.gust + self.gift_wind
+        for index in reversed(ledge_indices(self.y + 28, self.y + 440)):
+            ledge = LEDGES[index]
+            t = (math.sqrt(self.vy * self.vy + 2 * GRAVITY * (ledge.y - self.y)) - self.vy) / GRAVITY
+            if t < 0.14:
+                continue
+            gust_time = max(0, t - max(0, GUST_DELAY - self.flight_steps) * STEP)
+            drift = (self.wind * t * t + gust * gust_time * gust_time) / 2
+            predicted = self.x + self.vx * t + drift
+            margin = min(43, ledge.width * 0.35)
+            safe_x = clamp(predicted, ledge.x + margin, ledge.right - margin)
+            correction = (safe_x - predicted) / t
+            if not correction:
+                return
+            if abs(correction) <= 188:
+                self.vx += correction
+                self.jets -= 1
+                self.boost_at = self.run_clock + 0.28
+                return
 
     def _substep(self):
         self.run_clock += STEP
@@ -891,12 +1180,16 @@ class Climb:
                 if ledge is None:
                     self.on_ledge = None
                     self.brace = None
+                elif self.edge_balance:
+                    self._wobble(ledge)
                 elif self.reposition_to is not None:
                     self._reposition(ledge)
                 else:
                     self._brace_rod(ledge)
                     self._auto()
-            if self.rim_grab is not None:
+            if self.vault:
+                self._swing_vault()
+            elif self.rim_grab is not None:
                 self._pull_up()
             elif self.on_ledge is None:
                 if (self.flight_since and self.run_clock - self.flight_since > 6
@@ -915,21 +1208,27 @@ class Climb:
         self.camera_y = max(self.camera_y, min(0.0, self.y - (HEIGHT - 52)))
 
     def _fall_catch(self):
-        if (not self.magnet_flight or self.rim_grab is not None
-                or self.vy < 40 or not self.replan):
+        if self.rim_grab is not None or self.vy < 40 or not self.replan:
             return False
+        magnetic = self.magnet_flight
+        if not magnetic and (self.last_ledge < INTRO_LEDGE_LIMIT or not self.flight_target
+                             or self.y < self.flight_target.y + 48 or "net" in self.effects):
+            return False
+        reach = FALL_REACH if magnetic else 154
         grip = self._grip()
         start = self.cup_at or grip
         for index in ledge_indices(self.y - 40, self.y + 120):
             ledge = LEDGES[index]
             for edge in (ledge.x + 5, ledge.right - 5):
                 rim = (edge, ledge.surface(edge) + 6)
-                if rim[1] - grip[1] < 20 or math.dist(grip, rim) > FALL_REACH:
+                if rim[1] - grip[1] < 20 or math.dist(grip, rim) > reach:
                     continue
-                hit = cup_contact(start, rim, nearby=(ledge,))
+                if not magnetic and abs(self.x - edge) > 92:
+                    continue
+                hit = cup_contact(start, rim, nearby=(ledge,) if magnetic else None)
                 if hit and hit.ledge is ledge and hit.y <= ledge.surface(edge) + 17:
                     self._hold_rim(index, hit)
-                    self._notice("磁力吸盘吸住了下层岩沿")
+                    self._notice("磁力吸盘吸住了下层岩沿" if magnetic else "伸杆勾住下层 · 拉回平台")
                     return True
         return False
 
@@ -959,7 +1258,7 @@ class Climb:
         gust_now = (self.gust + self.gift_wind) if self.flight_steps > GUST_DELAY else 0
         if self.flight_steps == GUST_DELAY + 1:
             if self.gust:
-                self.seen_gusts.add(self.last_ledge)
+                self.seen_wind_zones.add(LEDGES[self.last_ledge].chapter)
             if self.gift_wind:
                 by = self.effects.pop("squall")["by"]
                 self.replan = True
@@ -985,6 +1284,8 @@ class Climb:
             self.replan = True
         self.y += self.vy * STEP
         self._rock_impact(before_x, before_y)
+        if self._try_vault():
+            return
         self._air_rod()
         if self._fall_catch():
             return
@@ -1009,6 +1310,10 @@ class Climb:
                 left, right = ledge.landing_bounds(self.vx)
                 if (left <= self.x <= right
                         and before_y <= ledge.surface(before_x) and self.y >= ledge.surface(self.x)):
+                    if (self.mistake == "edge" and index >= 0 and ledge is self.flight_target
+                            and min(self.x - left, right - self.x) <= 15 and "guidance" not in self.effects):
+                        self._balance_at_edge(index, ledge, left, right)
+                        return
                     self._land(index, ledge)
                     if index == -1:
                         plank["used"] = True
@@ -1134,6 +1439,7 @@ class Climb:
         if self.finished or self.recover_at or self.rocket_until > self.run_clock:
             return False
         self.rocket_until = self.run_clock + ROCKET_BURN
+        self.move = None
         if self.on_ledge is not None:
             index, _ = self._target()
             target = LEDGES[min(len(LEDGES) - 1, index + 1)]
@@ -1146,8 +1452,10 @@ class Climb:
             self.cup_cooldown = self.run_clock
             self.brace = None
             self.rim_grab = None
+            self.edge_balance = None
+            self.mistake = None
             self.on_ledge = None
-            self.flight_steps = 0
+            self.flight_steps = self.rod_release_step = 0
             self.flight_since = self.run_clock
             self.stuck_tries = 0
             self.charge_at = None
@@ -1158,6 +1466,9 @@ class Climb:
             self.replan = False
             self.magnet_flight = False
             self.turns += 1
+        elif self.vault:
+            self._release_vault()
+            self.vy = -470
         elif self.rim_grab is not None:
             self.rim_grab = None
             self.cup_block = None
@@ -1182,6 +1493,7 @@ class Climb:
             return False
         by = " ".join(str(event.get("name") or "观众").split())[:16]
         self.nitro_until = self.run_clock + NITRO_BURN
+        self.move = None
         if self.on_ledge is not None:
             index, _ = self._target()
             target = LEDGES[min(len(LEDGES) - 1, index + 1)]
@@ -1194,8 +1506,10 @@ class Climb:
             self.cup_cooldown = self.run_clock
             self.brace = None
             self.rim_grab = None
+            self.edge_balance = None
+            self.mistake = None
             self.on_ledge = None
-            self.flight_steps = 0
+            self.flight_steps = self.rod_release_step = 0
             self.flight_since = self.run_clock
             self.stuck_tries = 0
             self.charge_at = None
@@ -1205,6 +1519,9 @@ class Climb:
             self.jets = 0
             self.replan = False
             self.turns += 1
+        elif self.vault:
+            self._release_vault()
+            self.vy = -380
         elif self.rim_grab is not None:
             self.rim_grab = None
             self.cup_block = None
@@ -1226,6 +1543,34 @@ class Climb:
                 return self._follow({"name": "试播观众", "uid": f"sim-follow-{viewer}", "test": True})
             return False
 
+    def _animation_phase(self):
+        now = self.run_clock
+        if self.finished:
+            return "summit", ROUND_BREAK - self.result_left
+        if self.vault:
+            return "vault", clamp((now - self.vault.start) / VAULT_TIME, 0, 1)
+        if self.rim_grab:
+            return "pull", now - self.rim_grab.start
+        if self.edge_balance:
+            return "balance", now - self.edge_balance.start
+        if self.reposition_to is not None:
+            return "scoot", now - self.landed_at
+        if self.charge_at is not None:
+            return "charge", now - self.charge_at
+        if self.on_ledge is not None:
+            age = now - self.landed_at
+            if self.landed_at and age < 0.56:
+                return "land", age
+            if self.brace:
+                return "brace", now - self.brace.held_from
+            return "look", age
+        age = self.flight_steps * STEP
+        if now < max(self.rocket_until, self.nitro_until):
+            return "thrust", age
+        if self.replan and self.vy > 72:
+            return "fall", age
+        return ("launch" if age < 0.22 else "air"), age
+
     def snapshot(self):
         with self.lock:
             now = self.run_clock
@@ -1235,8 +1580,12 @@ class Climb:
             visible_ledge = LEDGES[self.last_ledge]
             if self.recover_at or visible_ledge.chapter != chapter:
                 visible_ledge = LEDGES[CHECKPOINTS[chapter]]
-            hit = (self.rim_grab.hit if self.rim_grab else self.brace.hit if self.brace else self.cup_block)
+            support = self.vault or self.rim_grab or self.brace
+            hit = support.hit if support else self.cup_block
             recent_impact = self.last_impact if self.last_impact and now - self.last_impact[0] < 0.34 else None
+            move = self.move
+            if move == "vault" and not (self.vault or self.rod_release_step):
+                move = "high"
             return {
                 "x": self.x, "y": self.y, "vx": self.vx, "vy": self.vy,
                 "camera": (self.camera_x, self.camera_y), "facing": self.facing,
@@ -1244,6 +1593,8 @@ class Climb:
                 "chapter": chapter, "rod": self._rod(), "wind": self.wind,
                 "rod_normal": (hit.nx, hit.ny) if hit else None, "rod_impact": recent_impact,
                 "rod_hits": self.rod_hits, "crouch": (GRIP_Y + self._grip_offset()[1]) / 68,
+                "rotation": self._body_rotation(), "motion": MOVES.get(move, "") if not self.recover_at else "",
+                "animation": self._animation_phase(), "landing_force": self.landing_force,
                 "gust": self.gust + self.gift_wind if self.on_ledge is None and self.flight_steps > GUST_DELAY else 0,
                 "height": height(self.y), "best": height(self.best_y), "fall": self.deepest_fall,
                 "temperature_c": round(temperature_at(altitude_at(self.y)), 1),
