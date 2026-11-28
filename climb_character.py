@@ -56,6 +56,8 @@ def character_frame_name(state):
             return _keyframe(SCOOT, state["clock"] % (1 / 3))
         case "balance":
             return _keyframe(BALANCE, age)
+        case "blast":
+            return _keyframe(FALL, age)
         case "fall":
             return _keyframe(FALL, age % 0.72)
         case "land":
@@ -69,7 +71,7 @@ def free_hand_weight(state):
     phase, age = state["animation"]
     if phase == "balance":
         return clamp(age * 8, 0, 1) * 0.90
-    if phase == "fall":
+    if phase in ("fall", "blast"):
         return 0.72
     if phase == "summit":
         return clamp((age - 0.16) * 5, 0, 1)

@@ -12,8 +12,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from climb import (FOLLOW_EFFECTS, HEIGHT, HELP_GIFTS, LEDGES, NITRO_BURN, POWER_GIFTS,
-                   ROCKET_BURN, SABOTAGE_GIFTS, TITLE, TURN_CENTER_Y, WIDTH, clamp, rotate_offset)
+from climb import (FOLLOW_EFFECTS, HEIGHT, HELP_GIFTS, INK_CLOUD_TIME, LEDGES, NITRO_BURN, POWER_GIFTS,
+                   ROCKET_BURN, SABOTAGE_GIFTS, TITLE, TORPEDO_BLAST_TIME, TURN_CENTER_Y, WIDTH,
+                   clamp, rotate_offset)
 from climb_character import ClimbCharacter, free_hand_weight
 from climb_course import (CHECKPOINTS, CONSTRUCTION_MODELS, CONSTRUCTION_PROFILE,
                           LANDMARKS, WATER_Y, ledge_indices)
@@ -721,6 +722,7 @@ class ClimbScene:
                            tail - cx, ledge.surface(tail) - cy + 2), fill=(117, 193, 202), width=3)
         self._world_details(draw, state, cx, cy)
         self._altitude_effects(frame, state, kind)
+        self._sabotage_art(frame, draw, state, cx, cy)
         x, y = state["x"] - cx, state["y"] - cy
         if state["recovering"]:
             self._rescue(draw, state, x, cy)
@@ -798,6 +800,73 @@ class ClimbScene:
             y = min(HEIGHT - 34, WATER_Y - cy) + math.sin(state["clock"] * 3) * 2
             self._boat(draw, x, y)
             _text(draw, (x, y - 46), f"{boat['by']} 号", 15, GOLD, "ms")
+
+    @staticmethod
+    def _fish(draw, x, y, angle, wag, scale=1.0):
+        def point(px, py):
+            dx, dy = rotate_offset(px * scale, py * scale, angle)
+            return x + dx, y + dy
+
+        draw.polygon([point(-19, 0), point(-37, -13 + wag), point(-32, 0), point(-37, 13 + wag)],
+                     fill=(75, 123, 151), outline=(27, 54, 68))
+        draw.polygon([point(-17, -9), point(-5, -20), point(3, -10)],
+                     fill=(85, 131, 144), outline=(27, 54, 68))
+        outline = [(-25, 0), (-17, -8), (-5, -12), (12, -10), (25, -5), (28, 0),
+                   (23, 6), (12, 11), (-5, 12), (-18, 8)]
+        draw.polygon([point(*p) for p in outline], fill=(99, 156, 169), outline=(26, 61, 75))
+        draw.line([point(-17, 4), point(-4, 7), point(13, 6), point(22, 2)],
+                  fill=(181, 220, 209), width=max(1, round(3 * scale)))
+        draw.line([point(-5, -9), point(-2, 8)], fill=(227, 176, 96), width=max(1, round(3 * scale)))
+        ex, ey = point(15, -3)
+        r = 3.4 * scale
+        draw.ellipse((ex - r, ey - r, ex + r, ey + r), fill=PALE, outline=(29, 63, 69))
+
+    def _sabotage_art(self, frame, draw, state, cx, cy):
+        effects, clock = state["effects"], state["clock"]
+        fish = effects.get("torpedo")
+        if fish:
+            x, y, angle = fish["x"] - cx, fish["y"] - cy, fish["angle"]
+            for i in range(7):
+                phase = (clock * 8 + i / 7) % 1
+                trail_x, trail_y = rotate_offset(-32 - 76 * phase, math.sin(i * 3.4) * phase * 13, angle)
+                r = 1 + 4 * (1 - phase)
+                px, py = x + trail_x, y + trail_y
+                draw.ellipse((px-r, py-r, px+r, py+r), outline=(204, 229, 216), width=1)
+            self._fish(draw, x, y, angle, 5 * math.sin(clock * 39))
+        for key, life, ink in (("torpedo_blast", TORPEDO_BLAST_TIME, False), ("ink_cloud", INK_CLOUD_TIME, True)):
+            hit = effects.get(key)
+            if not hit:
+                continue
+            t = clamp((clock - hit["at"]) / life, 0, 1)
+            layer = Image.new("RGBA", (288, 288))
+            fx = ImageDraw.Draw(layer)
+            fade = (1 - t) ** 1.4
+            if ink:
+                size = 26 + 58 * t ** 0.5
+                for i in range(14):
+                    angle = i * 2.39996
+                    x = 144 + math.cos(angle) * size * (0.44 + i % 3 * 0.17)
+                    y = 144 + math.sin(angle) * size * 0.66 - 17 * t
+                    r = size * (0.21 + i % 4 * 0.052)
+                    fx.ellipse((x-r, y-r, x+r, y+r), fill=(44 + 7 * (i % 3), 38, 84, round((164 + i % 5 * 11) * fade)))
+            else:
+                radius = 18 + 106 * t ** 0.7
+                for delta, color in ((0, (243, 215, 155)), (-9, (182, 232, 221))):
+                    r = max(3, radius + delta)
+                    fx.ellipse((144-r, 144-r, 144+r, 144+r), outline=(*color, round(225 * fade)),
+                               width=max(1, round(6 * fade)))
+                for i in range(19):
+                    angle = i * 2.39996
+                    travel = radius * (0.56 + i % 6 * 0.112)
+                    x = 144 + math.cos(angle) * travel + hit["side"] * t * 13
+                    y = 144 + math.sin(angle) * travel - t * 17
+                    r = (3 + i % 4 * 2) * (0.4 + fade)
+                    fx.ellipse((x-r, y-r, x+r, y+r), fill=(192, 229, 219, round(95 * fade)),
+                               outline=(247, 234, 190, round(235 * fade)), width=2)
+                if t < 0.24:
+                    r = 13 + 41 * t
+                    fx.ellipse((144-r, 144-r, 144+r, 144+r), fill=(255, 232, 178, round(210 * (1 - t / 0.24))))
+            _paste(frame, layer, hit["x"] - cx - 144, hit["y"] - cy - 144)
 
     def _player(self, frame, draw, state, x, y):
         facing = state["facing"]
@@ -1072,6 +1141,11 @@ class ClimbScene:
                     icon = self.gift_icons.get(name) if name else None
                     if icon is not None:
                         _paste(frame, icon, icon_x, y + 1)
+                    elif kind == "torpedo":
+                        self._fish(draw, icon_x + 10, y + 10, -0.2, 0, 0.26)
+                    elif kind == "ink":
+                        draw.ellipse((icon_x + 1, y + 4, icon_x + 16, y + 17), fill=(107, 80, 147), outline=(190, 144, 211))
+                        draw.ellipse((icon_x + 6, y + 7, icon_x + 9, y + 10), fill=(230, 196, 240))
                     else:
                         draw.ellipse((icon_x, y + 1, icon_x + ICON_SIZE - 1, y + ICON_SIZE),
                                      outline=(150, 150, 140), width=1)
@@ -1089,6 +1163,12 @@ class ClimbScene:
                     status, status_color = "喷发中", ICE
                 elif kind == "magnet" and kind in effects:
                     status, status_color = f"剩{effects[kind]['jumps']}跳", ICE
+                elif kind == "torpedo" and kind in effects:
+                    status, status_color = "来袭", CORAL
+                elif kind == "torpedo" and "torpedo_blast" in effects:
+                    status, status_color = "命中", CORAL
+                elif kind == "ink" and "ink_cloud" in effects:
+                    status, status_color = "墨雾", CORAL
                 elif kind in effects:
                     status, status_color = "待命", GOLD
                 if status:
@@ -1164,7 +1244,7 @@ class ClimbScene:
         if state["notice"]:
             notice = state["notice"]
             accent = CORAL if any(word in notice for word in (
-                "打滑", "掉回下层", "落水到底", "没够到", "逆风", "捣乱", "过头", "力气不够", "没站稳", "快翻了")) else GOLD
+                "打滑", "掉回下层", "落水到底", "没够到", "逆风", "捣乱", "过头", "力气不够", "没站稳", "快翻了", "鱼雷", "墨团")) else GOLD
             right = max(281, 54 + round(draw.textlength(notice, font=_font(18))))
             draw.rounded_rectangle((26, 619, right, 661), radius=8, fill=INK)
             draw.rounded_rectangle((26, 619, 31, 661), radius=2, fill=accent)

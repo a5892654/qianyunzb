@@ -47,7 +47,8 @@ TIGHT_CARRY_POSES = CARRY_POSES + tuple((angle, length)
                                        for length in (0.10, 0.24))
 HELP_GIFTS = {"boat": "打捞艇", "step": "泡泡踏板", "school": "鱼群跟拍"}
 POWER_GIFTS = {"rocket": "火箭助推", "magnet": "磁力吸盘", "feather": "金羽毛"}
-SABOTAGE_GIFTS = {"oil": "吸盘打滑", "squall": "逆风推歪"}
+JUMP_PRANKS = {"oil": "吸盘打滑", "squall": "逆风推歪", "ink": "章鱼墨团"}
+SABOTAGE_GIFTS = JUMP_PRANKS | {"torpedo": "鱼雷"}
 GIFTS = HELP_GIFTS | POWER_GIFTS | SABOTAGE_GIFTS
 FOLLOW_EFFECTS = {"nitro": "氮气加速"}
 NITRO_BURN = 3.0
@@ -61,6 +62,10 @@ ROCKET_LIFT = 1180
 ROCKET_RISE = 720
 MAGNET_JUMPS = 3
 FALL_REACH = 220
+TORPEDO_SPEED = 790
+TORPEDO_COOLDOWN = 4.5
+TORPEDO_BLAST_TIME = 0.72
+INK_CLOUD_TIME = 1.9
 DEFAULTS = {"guidance": 1, "air": 2, "net": 3, "narrate": True, "weather": True,
             "avatar_enabled": True, "avatar_x": 0.16, "avatar_y": 0.88,
             "avatar_size": 0.42, "avatar_zoom": 2.0,
@@ -207,6 +212,7 @@ class Climb:
             self.jets = 0
             self.nitro_until = 0.0
             self.rocket_until = 0.0
+            self.torpedo_ready_at = 0.0
             self.magnet_flight = False
             self.finished = False
             self.result_left = 0.0
@@ -352,7 +358,7 @@ class Climb:
                 self.effects.pop("magnet")
         else:
             self.magnet_flight = False
-        prank = next((kind for kind in self.effects if kind in SABOTAGE_GIFTS), None)
+        prank = next((kind for kind in self.effects if kind in JUMP_PRANKS), None)
         if magnet and prank == "oil":
             self.effects.pop("oil", None)
             prank = None
@@ -380,6 +386,8 @@ class Climb:
                 self._cue("观众的指路灯帮忙避开了湿滑支点，安全起跳", "开心")
             if prank == "squall":
                 self.gift_wind = math.copysign(470, -aim[0])
+            elif prank == "ink":
+                self._ink_jump(aim)
         if weather.drift and not slipped and self.flight_target is not None:
             drift = self.weather_rng.uniform(-weather.drift, weather.drift)
             self.vx += drift
@@ -402,6 +410,18 @@ class Climb:
         self._notice(notice)
         self._cue(fact, "惊讶")
         self.slips += 1
+
+    def _ink_jump(self, aim):
+        by = self.effects.pop("ink")["by"]
+        guided = "guidance" in self.effects
+        self.vx -= math.copysign(65 if guided else 195, aim[0] or self.facing)
+        self.replan = True
+        self.boost_at = self.run_clock + (0.42 if guided else 0.84)
+        self.effects["ink_cloud"] = {"x": self.x, "y": self.y - 85, "at": self.run_clock,
+                                     "until": self.run_clock + INK_CLOUD_TIME}
+        self._notice(f"{by} 的墨团爆开 · " + ("靠指路灯瞄准" if guided else "瞄偏了"))
+        self._cue("刚出杆就被章鱼墨雾挡住视线，还好能看见弹幕的指路灯" if guided
+                  else "章鱼墨团在出杆时糊住了眼睛，大肥鱼瞄偏了落脚点", "惊讶")
 
     def _boost(self, dx, dy, impulse=150):
         # A last-second reach can latch only if the cup actually strikes its rim.
@@ -521,6 +541,7 @@ class Climb:
                 self._cue(f"刚踩上新地标{ledge.landmark}的第一个落脚点", "惊喜")
             if index == len(LEDGES) - 1:
                 self.finished = True
+                self.effects.pop("torpedo", None)
                 self.result_left = ROUND_BREAK
                 self._cue("已经站上峰顶并通关", "开心")
         self._rotate_weather()
@@ -710,7 +731,7 @@ class Climb:
         if (self.last_ledge < INTRO_LEDGE_LIMIT or self.last_ledge != self.record_ledge or self.on_ledge < 0
                 or self.reposition_attempt or self.last_ledge - self.last_random_mistake < MISTAKE_SPACING
                 or target is not LEDGES[self.last_ledge + 1]
-                or self.effects.keys() & {"guidance", "magnet", "oil", "squall"}
+                or self.effects.keys() & {"guidance", "magnet", *JUMP_PRANKS}
                 or self.motion_rng.random() >= MISTAKE_CHANCE):
             return None
         choices = ["undershoot", "edge"]
@@ -902,6 +923,10 @@ class Climb:
             return self.edge_balance.side * (0.48 * t * t + 0.19 * math.sin(t * math.tau * 1.5))
         if self.reposition_to is not None:
             return self.facing * (0.06 + 0.10 * math.sin(self.run_clock * math.tau * 3))
+        blast = self.effects.get("torpedo_blast")
+        if blast and self.on_ledge is None and self.rim_grab is None:
+            t = clamp((self.run_clock - blast["at"]) / TORPEDO_BLAST_TIME, 0, 1)
+            return blast["side"] * math.sin(math.pi * t) * 0.9
         return 0.0
 
     def _flying_grip(self, x, y, time):
@@ -1158,10 +1183,14 @@ class Climb:
         for name, effect in list(self.effects.items()):
             if effect.get("until", math.inf) <= self.run_clock:
                 self.effects.pop(name)
+                if name == "torpedo":
+                    self._notice("鱼雷没追上 · 沉进泡泡里了")
         for votes in self.votes.values():
             for uid, at in list(votes.items()):
                 if self.run_clock - at >= 12:
                     del votes[uid]
+        if "torpedo" in self.effects:
+            self._move_torpedo()
         if self.recover_at:
             if self.run_clock >= self.recover_at:
                 ledge = LEDGES[self.recover_to]
@@ -1415,6 +1444,8 @@ class Climb:
         by = " ".join(str(event.get("name") or "观众").split())[:16]
         if kind == "rocket":
             return self._rocket(by)
+        if kind == "torpedo":
+            return self._fire_torpedo(by)
         if kind in self.effects:
             return False
         self.effects[kind] = {"by": by}
@@ -1434,6 +1465,71 @@ class Climb:
         else:
             self._notice(f"{by} 派出了{GIFTS[kind]}")
         return True
+
+    def _fire_torpedo(self, by):
+        if self.finished or self.recover_at or self.run_clock < self.torpedo_ready_at:
+            return False
+        ledge = self._rock_underfoot()
+        side = -self.facing
+        if ledge:
+            edges = [(x, sign) for x, sign in ((ledge.x, -1), (ledge.right, 1)) if 55 < x < WIDTH - 55]
+            if edges:
+                _, side = min(edges, key=lambda item: abs(item[0] - self.x))
+        x, y = self.x - side * 305, self.y - 120
+        self.effects["torpedo"] = {"x": x, "y": y, "angle": math.atan2(88, side * 305),
+                                   "side": side, "by": by, "used": True,
+                                   "until": self.run_clock + 1.55}
+        self.torpedo_ready_at = self.run_clock + TORPEDO_COOLDOWN
+        self._notice(f"{by} 扔来一条鱼雷 · 来袭")
+        return True
+
+    def _move_torpedo(self):
+        fish = self.effects["torpedo"]
+        if self.recover_at or self.finished:
+            self.effects.pop("torpedo")
+            return
+        dx, dy = self.x - fish["x"], self.y - 32 - fish["y"]
+        distance = math.hypot(dx, dy)
+        if distance <= 32:
+            self.effects.pop("torpedo")
+            self._torpedo_hit(fish)
+            return
+        travel = TORPEDO_SPEED * STEP / distance
+        fish["x"] += dx * travel
+        fish["y"] += dy * travel
+        fish["angle"] = math.atan2(dy, dx)
+
+    def _torpedo_hit(self, fish):
+        side = fish["side"]
+        ledge = self._rock_underfoot()
+        if ledge:
+            edge = ledge.right if side > 0 else ledge.x
+            self.vx = side * clamp((abs(edge - self.x) + 48) / 0.54, 335, 820)
+            self.vy = -190
+            self.turns += 1
+        else:
+            self.vx = clamp(self.vx * 0.35 + side * 540, -820, 820)
+            self.vy = min(self.vy, -220)
+        self.brace = self.rim_grab = self.vault = self.edge_balance = None
+        self.on_ledge = self.reposition_to = self.auto_plan = self.charge_at = None
+        self.cup_at = self.cup_block = None
+        self.cup_cooldown = self.run_clock + 0.12
+        self.carry_pose = (-1.52, 0.33)
+        self.release_angle, self.rod_length = -1.52, 116
+        self.flight_since = self.run_clock
+        self.flight_steps = self.rod_release_step = self.stuck_tries = 0
+        self.gift_wind = 0
+        self.planned_gust = self.gust
+        self.move = self.mistake = None
+        if self.flight_target is None:
+            self.flight_target = LEDGES[self._target()[0]]
+        self.jets = max(1, self.jets)
+        self.replan = True
+        self.boost_at = self.run_clock + TORPEDO_BLAST_TIME
+        self.effects["torpedo_blast"] = {"x": fish["x"] + side * 12, "y": fish["y"], "side": side,
+                                        "at": self.run_clock, "until": self.run_clock + TORPEDO_BLAST_TIME}
+        self._notice(f"{fish['by']} 的鱼雷命中 · {'从台上炸飞' if ledge else '半空翻盆'}")
+        self._cue("鱼形鱼雷撞在打捞盆边炸出一团泡泡，冲击把盆和大肥鱼一起掀飞了", "惊讶")
 
     def _rocket(self, by):
         if self.finished or self.recover_at or self.rocket_until > self.run_clock:
@@ -1564,6 +1660,8 @@ class Climb:
             if self.brace:
                 return "brace", now - self.brace.held_from
             return "look", age
+        if "torpedo_blast" in self.effects:
+            return "blast", now - self.effects["torpedo_blast"]["at"]
         age = self.flight_steps * STEP
         if now < max(self.rocket_until, self.nitro_until):
             return "thrust", age

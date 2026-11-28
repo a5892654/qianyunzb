@@ -577,6 +577,53 @@ class ClimbTests(unittest.TestCase):
         self.assertNotIn("oil", state["effects"])
         self.assertFalse(self.game.on_event(gift))
 
+    def test_fish_torpedo_flies_then_knocks_climber_off_the_dock(self):
+        self.config.update(torpedo_gift="测试鱼雷", weather=False)
+        event = {"type": "gift", "gift": "测试鱼雷", "paid": True,
+                 "gift_tid": "fish-1", "name": "观众甲"}
+        self.assertTrue(self.game.on_event(event))
+        self.assertFalse(self.game.on_event(event))
+        self.assertFalse(self.game.simulate("torpedo", 0))
+        start = self.game.snapshot()["effects"]["torpedo"]["x"]
+        self.tick(0.16)
+        state = self.game.snapshot()
+        self.assertEqual(state["standing"], 0)
+        self.assertGreater(state["effects"]["torpedo"]["x"], start)
+        self.tick(0.25)
+        state = self.game.snapshot()
+        self.assertIsNone(state["standing"])
+        self.assertNotIn("torpedo", state["effects"])
+        self.assertIn("torpedo_blast", state["effects"])
+        self.assertIn("从台上炸飞", state["notice"])
+        self.assertEqual(state["animation"][0], "blast")
+        scene = ClimbScene(self.game, config.WEB_DIR)
+        self.assertEqual(scene.render().size, (1280, 720))
+        self.tick(0.51)
+        self.assertGreater(self.game.x, LEDGES[0].right)
+        self.assertIsNone(self.game.on_ledge)
+
+    def test_ink_changes_one_launch_and_guidance_reduces_the_error(self):
+        baseline = Climb(lambda: {"weather": False})
+        guided = Climb(lambda: {"weather": False})
+        self.config["weather"] = False
+        self.assertTrue(self.game.simulate("ink", 0))
+        self.assertFalse(self.game.simulate("ink", 1))
+        self.assertTrue(guided.simulate("ink", 0))
+        self.assertTrue(guided.simulate("指路", 0))
+        for _ in range(240):
+            for game in (self.game, baseline, guided):
+                game.advance(STEP)
+        state = self.game.snapshot()
+        self.assertEqual(state["turns"], 1)
+        self.assertNotIn("ink", state["effects"])
+        self.assertIn("ink_cloud", state["effects"])
+        self.assertLess(state["vx"] + 100, baseline.vx)
+        self.assertGreater(guided.vx, state["vx"] + 80)
+        scene = ClimbScene(self.game, config.WEB_DIR)
+        self.assertEqual(scene.render().size, (1280, 720))
+        self.tick(2)
+        self.assertNotIn("ink_cloud", self.game.effects)
+
     def test_rocket_gift_launches_a_strong_boost(self):
         self.config["rocket_gift"] = "测试火箭"
         gift = {"type": "gift", "gift": "测试火箭", "paid": True, "gift_tid": "rocket-1", "name": "观众丙"}
