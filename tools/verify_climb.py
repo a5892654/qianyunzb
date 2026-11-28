@@ -18,10 +18,10 @@ from PIL import ImageChops
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from climb import (ASCENSION_TIME, BASE_Y, CARRY_POSES, CHAPTERS, CHARGE_TIME, Climb, DEFAULTS, GRAVITY, HEIGHT,
-                   LEDGES, MAX_SPEED, MIN_SPEED, ROUND_BREAK, STEP, VAULT_TIME)
+                   LEDGES, MAX_SPEED, MIN_SPEED, ROUND_BREAK, STEP, UFO_TIME, VAULT_TIME)
 from climb_character import ClimbCharacter, character_frame_name
 from climb_contact import cup_contact
-from climb_course import CHECKPOINTS, LANDMARKS, PIXELS_PER_ALTITUDE_METER, WATER_Y, Ledge
+from climb_course import CHECKPOINTS, LANDMARKS, PIXELS_PER_ALTITUDE_METER, SPACE_CHAPTER, SPACE_ENTRY, WATER_Y, Ledge
 from climb_sky import ClimbSky, _project
 from climb_voice import ClimbPresenter
 from climb_weather import WEATHERS
@@ -149,7 +149,8 @@ class ClimbTests(unittest.TestCase):
         self.assertGreater(new_round["turns"], 0)
 
     def test_climbing_difficulty_increases_with_each_chapter(self):
-        for lower, higher in zip(CHAPTERS, CHAPTERS[1:]):
+        mountains = CHAPTERS[:SPACE_CHAPTER]
+        for lower, higher in zip(mountains, mountains[1:]):
             self.assertLess(higher.width[0], lower.width[0])
             self.assertLess(higher.width[1], lower.width[1])
             self.assertGreater(higher.rise[0], lower.rise[0])
@@ -159,6 +160,63 @@ class ClimbTests(unittest.TestCase):
         steady_left, steady_right = ice.landing_bounds(0)
         fast_left, fast_right = ice.landing_bounds(300)
         self.assertLess(fast_right - fast_left, steady_right - steady_left)
+
+    def test_orbit_doubles_the_original_course_and_ufo_lands_on_a_higher_ledge(self):
+        self.assertEqual(BASE_Y - LEDGES[-1].y, 2 * (BASE_Y - LEDGES[SPACE_ENTRY - 1].y))
+        ledge = LEDGES[SPACE_ENTRY]
+        self.game.x = ledge.center
+        self.game._land(SPACE_ENTRY, ledge)
+        self.game.camera_y = self.game.y - 514
+        self.assertFalse(self.game.weather_enabled())
+        self.assertTrue(self.game.simulate("ufo", 0))
+        target = self.game.ufo.target
+        self.tick(1.15)
+        state = self.game.snapshot()
+        self.assertTrue(state["space"])
+        self.assertEqual(state["ufo"]["beam"], 1)
+        self.assertLess(state["y"], ledge.y)
+        scene = ClimbScene(self.game, config.WEB_DIR)
+        with_ufo = scene.render()
+        clear = scene._compose({**state, "ufo": None})
+        self.assertIsNotNone(ImageChops.difference(with_ufo, clear).crop((100, 100, 800, 480)).getbbox())
+        self.tick(UFO_TIME - 1.15 + .1)
+        self.assertIsNone(self.game.ufo)
+        self.assertEqual(self.game.on_ledge, target)
+        self.assertGreater(self.game.record_ledge, SPACE_ENTRY)
+
+    def test_unbound_gifts_show_feedback_and_give_a_takeoff_charge(self):
+        item = {"type": "gift", "name": "观众甲", "gift": "小心心", "paid": True,
+                "num": 2, "gift_tid": "support-1"}
+        self.assertTrue(self.game.on_event(item))
+        self.assertFalse(self.game.on_event(item))
+        self.assertEqual(self.game.snapshot()["gift_fuel"], 2)
+        _, viewer, gift, count, label = self.game.snapshot()["gift_reactions"][0]
+        self.assertEqual((viewer, gift, count), ("观众甲", "小心心", 2))
+        self.assertIn("能量 +2", label)
+        for _ in range(280):
+            self.game.advance(STEP)
+            if self.game.turns:
+                break
+        state = self.game.snapshot()
+        self.assertEqual(state["jets"], 2)
+        self.assertEqual(state["gift_fuel"], 1)
+        self.assertIn("gift_trail", state["effects"])
+
+    def test_aid_boat_catches_a_fall_before_the_water(self):
+        start = SPACE_ENTRY + 1
+        ledge = LEDGES[start]
+        self.game.x = ledge.center
+        self.game._land(start, ledge)
+        self.game.on_ledge = None
+        self.game.x, self.game.y, self.game.vy = 22, ledge.y + 173, 240
+        self.assertTrue(self.game.simulate("boat", 0))
+        self.tick(.1)
+        state = self.game.snapshot()
+        self.assertTrue(state["boat_riding"])
+        self.assertLess(state["y"], BASE_Y)
+        self.assertIn("空中接住", state["notice"])
+        self.tick(1.6)
+        self.assertEqual(self.game.on_ledge, start)
 
     def test_air_temperature_tracks_current_height_after_a_fall(self):
         self.config["weather"] = False
@@ -252,7 +310,7 @@ class ClimbTests(unittest.TestCase):
 
     def test_course_uses_distinct_transfer_lengths_and_ledge_shapes(self):
         profiles = {}
-        for lower, upper in zip(LEDGES[4:], LEDGES[5:]):
+        for lower, upper in zip(LEDGES[4:SPACE_ENTRY - 1], LEDGES[5:SPACE_ENTRY]):
             profiles.setdefault(upper.terrain, []).append((abs(upper.center - lower.center), upper.width))
         self.assertEqual(len(profiles), 5)
         tight = profiles["贴壁窄台"]

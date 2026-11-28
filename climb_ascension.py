@@ -3,7 +3,6 @@
 import math
 import random
 
-import numpy as np
 from PIL import Image, ImageDraw, ImageOps
 
 from climb import HEIGHT, WIDTH, clamp, rotate_offset
@@ -15,25 +14,15 @@ class AscensionEffects:
             jet = source.convert("RGBA")
             jet.thumbnail((382, 362), Image.Resampling.LANCZOS)
         self.jets = {1: jet, -1: ImageOps.mirror(jet)}
-        self.plate = self._sky_plate()
         rng = random.Random(3259)
         self.stars = [(rng.uniform(0, math.tau), rng.random(), rng.uniform(0.64, 1.25), rng.random())
                       for _ in range(278)]
         self.confetti = [(rng.uniform(180, 1100), rng.random(), rng.uniform(2.1, 5), rng.uniform(-95, 95))
                          for _ in range(103)]
 
-    @staticmethod
-    def _sky_plate():
-        y, x = np.ogrid[:HEIGHT, :WIDTH]
-        glow = np.exp(-(((x - 817) / 540) ** 2 + ((y - 120) / 366) ** 2))
-        ribbon = np.exp(-((0.57 * x + y - 590) / 220) ** 2)
-        base = np.array([5, 13, 35]) + glow[..., None] * np.array([26, 84, 110])
-        base += ribbon[..., None] * np.array([2, 17, 36])
-        return Image.fromarray(base.astype(np.uint8), "RGB")
-
-    def tunnel(self, elapsed):
-        frame = self.plate.copy()
+    def streaks(self, frame, elapsed, strength):
         draw = ImageDraw.Draw(frame, "RGBA")
+        draw.rectangle((0, 0, WIDTH, HEIGHT), fill=(8, 27, 65, round(82 * strength)))
         vx, vy = 821 + 31 * math.sin(elapsed * 1.5), 122 + 15 * math.sin(elapsed * 2.1)
         for i, (angle, offset, speed, tone) in enumerate(self.stars):
             t = (elapsed * (0.52 + speed * 0.20) + offset) % 1
@@ -46,14 +35,13 @@ class AscensionEffects:
             color = (255, 221, 157) if tone > 0.84 else (140, 231, 255)
             width = 1 if t < 0.42 else 2 + i % 3
             draw.line((x, y, x + dx * length, y + dy * length),
-                      fill=(*color, round(65 + 166 * t)), width=width)
+                      fill=(*color, round((65 + 166 * t) * strength)), width=width)
         for i in range(5):
             t = (elapsed * 0.57 + i / 5) % 1
             radius = 39 + 570 * t * t
             rw, rh = radius * 1.32, radius * 0.68
             draw.arc((vx - rw, vy - rh, vx + rw, vy + rh), 42, 306,
-                     fill=(130, 232, 248, round(160 * (1 - t))), width=max(1, round(5 * t)))
-        return frame
+                     fill=(130, 232, 248, round(160 * (1 - t) * strength)), width=max(1, round(5 * t)))
 
     def aircraft(self, frame, x, y, elapsed, facing, size=1.0, power=1.0):
         image = self.jets[facing]

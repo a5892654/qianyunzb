@@ -8,8 +8,8 @@ import time
 from threading import RLock
 
 from climb_contact import Contact, carry_blend, carry_tip, cup_contact
-from climb_course import (BASE_Y, CHAPTERS, CHECKPOINTS, LEDGES, WATER_Y, Ledge, altitude_at, chapter_at,
-                          ledge_indices, obstacle_indices)
+from climb_course import (BASE_Y, CHAPTERS, CHECKPOINTS, LEDGES, SPACE_CHAPTER, SPACE_ENTRY, WATER_Y,
+                          Ledge, altitude_at, chapter_at, ledge_indices, obstacle_indices)
 from climb_weather import (CLEAR, FIRST_WEATHER_SECONDS, FIRST_WEATHER_TURN, WEATHERS,
                            WEATHER_BLEND, WEATHER_SECONDS, WEATHER_TURNS, pick_weather, temperature_at)
 
@@ -52,11 +52,14 @@ SABOTAGE_GIFTS = JUMP_PRANKS | {"torpedo": "鱼雷"}
 GIFTS = HELP_GIFTS | POWER_GIFTS | SABOTAGE_GIFTS
 FOLLOW_EFFECTS = {"nitro": "氮气加速"}
 GUARD_EFFECTS = {"ascension": "得道飞升"}
+BONUS_EVENTS = {"gift_support": "普通礼物 · 应援能量", "ufo": "UFO 牵引"}
 GUARD_LEVELS = {1: "总督", 2: "提督", 3: "舰长"}
 ASCENSION_TIME = 8.6
 ASCENSION_TAKEOFF = 0.92
 ASCENSION_APPROACH = 1.36
 GUARD_DUPLICATE_S = 30
+UFO_TIME = 4.7
+GIFT_FUEL_MAX = 8
 NITRO_BURN = 3.0
 NITRO_PEAK = 0.9
 NITRO_FLOOR = 0.22
@@ -140,6 +143,15 @@ class GuardFlight:
     supporters: tuple[tuple[str, str], ...]
 
 
+@dataclass(frozen=True, slots=True)
+class UfoVisit:
+    started_at: float
+    start_x: float
+    start_y: float
+    screen_y: float
+    target: int
+
+
 def validate_settings(values):
     if not isinstance(values, dict) or set(values) - DEFAULTS.keys():
         raise ValueError("攀爬互动设置无效")
@@ -200,6 +212,7 @@ class Climb:
         self.voice_epoch = 0
         self.auto = True
         self.motion_rng = random.Random()
+        self.gift_fuel = 0
         self.effects = {}
         self.reset()
 
@@ -230,6 +243,12 @@ class Climb:
             self.rocket_until = 0.0
             self.torpedo_ready_at = 0.0
             self.guard_flight = None
+            self.ufo = None
+            self.next_ufo_ledge = SPACE_ENTRY + 8
+            self.ufo_rng = random.Random(9071 + self.round_number * 609)
+            if not next_round:
+                self.gift_fuel = 0
+            self.gift_reactions = deque(maxlen=4)
             self.magnet_flight = False
             self.finished = False
             self.result_left = 0.0
@@ -292,7 +311,8 @@ class Climb:
             self.auto = bool(enabled)
 
     def weather_enabled(self):
-        return self.settings().get("weather", DEFAULTS["weather"]) is not False
+        return (chapter_at(self.y) < SPACE_CHAPTER
+                and self.settings().get("weather", DEFAULTS["weather"]) is not False)
 
     def _active_weather(self):
         return self.weather if self.weather_enabled() else CLEAR
@@ -364,7 +384,12 @@ class Climb:
         self.flight_since = self.run_clock
         self.stuck_tries = 0
         self.charge_at = None
-        self.jets = 1 + int(self.effects.pop("air", None) is not None)
+        school = self.effects.get("school", {})
+        aided = self.gift_fuel > 0
+        self.jets = 1 + int(self.effects.pop("air", None) is not None) + int(aided) + int(school.get("jumps", 0) > 0)
+        if aided:
+            self.gift_fuel -= 1
+            self.effects["gift_trail"] = {"at": self.run_clock, "until": self.run_clock + 0.90}
         self.boost_at = self.run_clock + 0.36
         self.replan = False
         magnet = self.effects.get("magnet")
@@ -670,6 +695,16 @@ class Climb:
             self._notice("落水到底 · 从旧船坞重爬")
             self._cue("失手一路掉进山脚的水里，要从最底层的旧船坞重新爬", "尴尬")
 
+    def _air_rescue(self):
+        by = self.effects.pop("boat")["by"]
+        self.comeback_at = self.record_ledge
+        self.recover_at = self.run_clock + 1.55
+        self.recover_to = self.record_ledge
+        self.boat_riding = True
+        self.vx = self.vy = 0.0
+        self._notice(f"{by} 的打捞艇空中接住了大肥鱼")
+        self._cue("还在半空下坠时，观众的打捞艇就接住了大肥鱼，现在送回最高落脚点", "惊喜")
+
     def _auto(self):
         if self.on_ledge is None or self.brace is None or self.run_clock < self.auto_at:
             return
@@ -683,7 +718,7 @@ class Climb:
             if plank and "ledge" not in plank and self.on_ledge >= 0:
                 x = self.x + (landing_x - self.x) * 0.54
                 y = round((self.y + target.y) / 2)
-                plank.update(ledge=Ledge(round(x) - 65, y, 130, 0), until=self.run_clock + 22)
+                plank.update(ledge=Ledge(round(x) - 88, y, 176, 0), until=self.run_clock + 32)
             if plank and not plank.get("used") and "ledge" in plank and self.y > plank["ledge"].y + 32:
                 target = plank["ledge"]
                 landing_x = target.center
@@ -1209,6 +1244,12 @@ class Climb:
         if self.guard_flight:
             self._advance_ascension()
             return
+        if self.ufo:
+            self._advance_ufo()
+            return
+        if (self.on_ledge is not None and self.on_ledge >= self.next_ufo_ledge
+                and not self.finished and self._start_ufo()):
+            return
         if "torpedo" in self.effects:
             self._move_torpedo()
         if self.recover_at:
@@ -1366,11 +1407,14 @@ class Climb:
                     self._land(index, ledge)
                     if index == -1:
                         plank["used"] = True
-                        plank["until"] = self.run_clock + 10
+                        plank["until"] = self.run_clock + 22
                         self._notice(f"{plank['by']} 的泡泡踏板接住了大肥鱼")
                         self._cue("观众的泡泡踏板刚接住角色，接下来能从踏板借力", "开心")
                     return
-        if self.y >= WATER_Y:
+        if ("boat" in self.effects and "feather" not in self.effects and self.vy > 180
+                and self.y - LEDGES[self.last_ledge].y >= 176 and self.y < WATER_Y - 35):
+            self._air_rescue()
+        elif self.y >= WATER_Y:
             self._fall()
 
     def _rock_impact(self, before_x, before_y):
@@ -1413,7 +1457,7 @@ class Climb:
         with self.lock:
             if event.get("type") == "danmaku" and not self.finished:
                 return self._vote(event)
-            if event.get("type") == "gift" and event.get("paid"):
+            if event.get("type") == "gift":
                 return self._gift(event)
             if event.get("type") == "follow" and not self.finished:
                 return self._follow(event)
@@ -1422,7 +1466,7 @@ class Climb:
             return False
 
     def _vote(self, event):
-        if self.guard_flight:
+        if self.guard_flight or self.ufo:
             return False
         kind = COMMANDS.get(str(event.get("text") or "").strip())
         uid = str(event.get("uid") or (event.get("name") if event.get("test") else ""))
@@ -1451,13 +1495,11 @@ class Climb:
         return True
 
     def _gift(self, event):
-        settings = self.settings()
         gift = str(event.get("gift") or "").strip()
-        kind = next((key for key in GIFTS if gift and gift == settings.get(key + "_gift", "").strip()), None)
-        return self._arm_gift(kind, event) if kind else False
-
-    def _arm_gift(self, kind, event):
-        identity = event.get("gift_tid") or event.get("gift_rnd")
+        if not gift:
+            return False
+        paid = bool(event.get("paid"))
+        identity = (event.get("gift_tid") or event.get("gift_rnd")) if paid else None
         if identity:
             transaction = (str(event.get("room_id") or ""), str(identity))
             if transaction in self.gift_ids:
@@ -1465,16 +1507,41 @@ class Climb:
             if len(self.gift_ids) >= 2048:
                 self.gift_ids.pop(next(iter(self.gift_ids)))
             self.gift_ids[transaction] = None
+        settings = self.settings()
+        kind = next((key for key in GIFTS if paid and gift == settings.get(key + "_gift", "").strip()), None)
+        applied = self._arm_gift(kind, event) if kind else paid
+        ordinary = kind is None or kind in HELP_GIFTS
+        label = GIFTS[kind] if kind and applied else "收到礼物"
+        self._gift_feedback(event, gift, label, support=ordinary and paid)
+        return applied
+
+    def _gift_feedback(self, event, gift, label, *, support):
+        by = " ".join(str(event.get("name") or "观众").split())[:16]
+        count = event.get("num", 1)
+        count = clamp(count, 1, 99) if type(count) is int else 1
+        if support:
+            added = min(GIFT_FUEL_MAX - self.gift_fuel, count, 3)
+            self.gift_fuel += added
+            label = f"{label} · 能量 +{added}" if added else f"{label} · 能量已满"
+            if added and self.on_ledge is not None and self.charge_at is None and not self.finished:
+                self.auto_at -= min(0.42 * added, max(0, self.auto_at - self.run_clock - 0.5))
+        self.gift_reactions.append((self.run_clock, by, gift[:18], count, label))
+
+    def _arm_gift(self, kind, event):
         by = " ".join(str(event.get("name") or "观众").split())[:16]
         if kind == "rocket":
             return self._rocket(by)
         if kind == "torpedo":
             return self._fire_torpedo(by)
         if kind in self.effects:
+            if kind == "school":
+                school = self.effects[kind]
+                school.update(jumps=min(9, school["jumps"] + 3), by=by)
+                return True
             return False
         self.effects[kind] = {"by": by}
         if kind == "school":
-            self.effects[kind]["jumps"] = 3
+            self.effects[kind]["jumps"] = 5
         elif kind == "magnet":
             self.effects[kind]["jumps"] = MAGNET_JUMPS
             self._notice(f"{by} 的磁力吸盘启动 · 接下来 {MAGNET_JUMPS} 跳防滑自动抓边")
@@ -1491,7 +1558,7 @@ class Climb:
         return True
 
     def _fire_torpedo(self, by):
-        if self.finished or self.guard_flight or self.recover_at or self.run_clock < self.torpedo_ready_at:
+        if self.finished or self.guard_flight or self.ufo or self.recover_at or self.run_clock < self.torpedo_ready_at:
             return False
         ledge = self._rock_underfoot()
         side = -self.facing
@@ -1556,7 +1623,7 @@ class Climb:
         self._cue("鱼形鱼雷撞在打捞盆边炸出一团泡泡，冲击把盆和大肥鱼一起掀飞了", "惊讶")
 
     def _rocket(self, by):
-        if self.finished or self.guard_flight or self.recover_at or self.rocket_until > self.run_clock:
+        if self.finished or self.guard_flight or self.ufo or self.recover_at or self.rocket_until > self.run_clock:
             return False
         self.rocket_until = self.run_clock + ROCKET_BURN
         self.move = None
@@ -1609,7 +1676,7 @@ class Climb:
         return self._nitro(event)
 
     def _nitro(self, event):
-        if self.finished or self.guard_flight or self.recover_at or self.nitro_until > self.run_clock:
+        if self.finished or self.guard_flight or self.ufo or self.recover_at or self.nitro_until > self.run_clock:
             return False
         by = " ".join(str(event.get("name") or "观众").split())[:16]
         self.nitro_until = self.run_clock + NITRO_BURN
@@ -1679,6 +1746,12 @@ class Climb:
         self.guard_flight = GuardFlight(self.run_clock, self.x, self.y,
                                        clamp(self.y - self.camera_y, 280, 600), ((by, rank),))
         self.opening_voice = False
+        self.ufo = None
+        self._detach_for_lift()
+        self._notice(f"{by} 开通{rank} · 得道飞升")
+        self._cue(f"感谢{by}上舰成为{rank}，打捞盆展开战机机翼，正在全速直冲山顶", "惊喜")
+
+    def _detach_for_lift(self):
         self.brace = self.rim_grab = self.vault = self.edge_balance = None
         self.reposition_to = self.auto_plan = self.charge_at = self.on_ledge = self.flight_target = None
         self.cup_at = self.cup_block = None
@@ -1689,8 +1762,49 @@ class Climb:
         self.gust = self.planned_gust = self.gift_wind = self.jets = 0
         for kind in ("torpedo", "torpedo_blast", "ink_cloud"):
             self.effects.pop(kind, None)
-        self._notice(f"{by} 开通{rank} · 得道飞升")
-        self._cue(f"感谢{by}上舰成为{rank}，打捞盆展开战机机翼，正在全速直冲山顶", "惊喜")
+
+    def _start_ufo(self):
+        if self.finished or self.guard_flight or self.ufo or self.recover_at or self.last_ledge >= len(LEDGES) - 2:
+            return False
+        target = min(len(LEDGES) - 2, self.last_ledge + self.ufo_rng.randint(5, 9))
+        self.ufo = UfoVisit(self.run_clock, self.x, self.y, clamp(self.y - self.camera_y, 260, 590), target)
+        self.next_ufo_ledge = max(self.next_ufo_ledge, target + self.ufo_rng.randint(35, 60))
+        self._detach_for_lift()
+        self._notice("UFO 来访 · 牵引光束接近")
+        self._cue("一艘 UFO 打开了牵引光束，要把大肥鱼送上更高的落脚点", "惊喜")
+        return True
+
+    def _advance_ufo(self):
+        visit = self.ufo
+        elapsed = self.run_clock - visit.started_at
+        target = LEDGES[visit.target]
+        t = clamp((elapsed - 0.58) / (UFO_TIME - 1.25), 0, 1)
+        progress = t * t * (3 - 2 * t)
+        landing_y = target.surface(target.center)
+        flight_y = landing_y - 90
+        self.x = visit.start_x + (target.center - visit.start_x) * progress
+        self.y = visit.start_y + (flight_y - visit.start_y) * progress
+        settle = clamp((elapsed - UFO_TIME + 0.67) / 0.67, 0, 1)
+        self.y += (landing_y - flight_y) * settle * settle
+        self.best_y = min(self.best_y, self.y)
+        self.camera_x += (clamp(self.x - 430, -90, 142) - self.camera_x) * 0.08
+        y = visit.screen_y + (514 - visit.screen_y) * min(1, elapsed / 0.9)
+        self.camera_y = min(0.0, self.y - y)
+        if elapsed >= UFO_TIME:
+            self.ufo = None
+            self._land(visit.target, target)
+            self._notice("UFO 送达 · 安全落在新轨道台上")
+
+    def _ufo_state(self):
+        if not self.ufo:
+            return None
+        elapsed = self.run_clock - self.ufo.started_at
+        approach = 1 - clamp(elapsed / 0.63, 0, 1)
+        leave = clamp((elapsed - UFO_TIME + 0.67) / 0.67, 0, 1)
+        side = -1 if self.ufo.start_x > WIDTH / 2 else 1
+        return {"x": self.x + side * (355 * approach * approach - 267 * leave * leave),
+                "y": self.y - 277 - 95 * approach - 56 * leave,
+                "beam": clamp((elapsed - 0.39) / 0.26, 0, 1) * (1 - leave), "elapsed": elapsed}
 
     def _advance_ascension(self):
         flight = self.guard_flight
@@ -1755,11 +1869,19 @@ class Climb:
             if label in COMMANDS:
                 return self._vote({"text": label, "uid": f"sim-{viewer}"})
             if label in GIFTS:
-                return self._arm_gift(label, {"name": "试播观众"})
+                event = {"name": "试播观众"}
+                applied = self._arm_gift(label, event)
+                if applied and label in HELP_GIFTS:
+                    self._gift_feedback(event, GIFTS[label], "应援已收到", support=True)
+                return applied
             if label in FOLLOW_EFFECTS:
                 return self._follow({"name": "试播观众", "uid": f"sim-follow-{viewer}", "test": True})
             if label in GUARD_EFFECTS:
                 return self._guard({"name": "试播观众", "uid": f"sim-guard-{viewer}", "level": 3, "test": True})
+            if label == "gift_support":
+                return self._gift({"name": "试播观众", "gift": "小心心", "paid": True})
+            if label == "ufo":
+                return self._start_ufo()
             return False
 
     def _animation_phase(self):
@@ -1768,6 +1890,8 @@ class Climb:
             return "summit", ROUND_BREAK - self.result_left
         if self.guard_flight:
             return "thrust", now - self.guard_flight.started_at
+        if self.ufo:
+            return "thrust", now - self.ufo.started_at
         if self.vault:
             return "vault", clamp((now - self.vault.start) / VAULT_TIME, 0, 1)
         if self.rim_grab:
@@ -1819,6 +1943,9 @@ class Climb:
                 "rotation": self._body_rotation(), "motion": MOVES.get(move, "") if not self.recover_at else "",
                 "animation": self._animation_phase(), "landing_force": self.landing_force,
                 "ascension": self._ascension_state(),
+                "ufo": self._ufo_state(), "space": chapter >= SPACE_CHAPTER,
+                "gift_fuel": self.gift_fuel,
+                "gift_reactions": tuple(item for item in self.gift_reactions if now - item[0] < 4.5),
                 "gust": self.gust + self.gift_wind if self.on_ledge is None and self.flight_steps > GUST_DELAY else 0,
                 "height": height(self.y), "best": height(self.best_y), "fall": self.deepest_fall,
                 "temperature_c": round(temperature_at(altitude_at(self.y)), 1),

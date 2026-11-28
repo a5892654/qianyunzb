@@ -12,14 +12,14 @@ import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
-from climb import (ASCENSION_APPROACH, ASCENSION_TIME, FOLLOW_EFFECTS, GUARD_EFFECTS, HEIGHT, HELP_GIFTS,
+from climb import (ASCENSION_APPROACH, ASCENSION_TIME, FOLLOW_EFFECTS, GIFT_FUEL_MAX, GUARD_EFFECTS, HEIGHT, HELP_GIFTS,
                    INK_CLOUD_TIME, LEDGES, NITRO_BURN, POWER_GIFTS,
                    ROCKET_BURN, SABOTAGE_GIFTS, TITLE, TORPEDO_BLAST_TIME, TURN_CENTER_Y, WIDTH,
                    clamp, rotate_offset)
 from climb_ascension import AscensionEffects
 from climb_character import ClimbCharacter, free_hand_weight
 from climb_course import (CHECKPOINTS, CONSTRUCTION_MODELS, CONSTRUCTION_PROFILE,
-                          LANDMARKS, WATER_Y, ledge_indices)
+                          LANDMARKS, SPACE_CHAPTER, WATER_Y, ledge_indices)
 from climb_landmarks import architecture_faces, ledge_faces
 from climb_objects import CLIMB_OBJECTS
 from climb_sky import ClimbSky
@@ -295,6 +295,8 @@ class ClimbScene:
         return frame
 
     def _altitude_effects(self, frame, state, kind):
+        if state["space"]:
+            return
         temperature = state["temperature_c"]
         frost = clamp(-temperature / 23, 0, 1)
         fog = self.sky.cloud_fog(state["camera"][1])
@@ -679,21 +681,13 @@ class ClimbScene:
 
     def _compose(self, state):
         ascension = state["ascension"]
-        if ascension and ascension["stage"] == "cruise":
-            elapsed = ascension["elapsed"]
-            frame = self.ascension_fx.tunnel(elapsed)
-            x = 624 + math.sin(elapsed * 2.7) * 91 + math.sin(elapsed * 5.2) * 16
-            y = 348 + math.sin(elapsed * 2.0) * 31
-            self.ascension_fx.aircraft(frame, x, y, elapsed, 1, 1.12)
-            self._ascension_hud(frame, state, ascension)
-            return frame
         cx, cy = state["camera"]
         weather = state.get("weather") or {}
         enabled = weather.get("enabled", True)
         kind = weather.get("kind", "clear") if enabled else "clear"
         prev = weather.get("prev", "clear") if enabled else "clear"
         mix = float(weather.get("mix", 1)) if enabled else 1
-        frame = self.sky.render(cx, cy, state["clock"])
+        frame = self.sky.render(cx, cy, state["clock"], state["ufo"])
         cold = 0.18 * clamp((8 - state["temperature_c"]) / 36, 0, 1)
         frame = self._weather_grade(frame, kind, prev, mix, cold)
         for landmark in LANDMARKS:
@@ -725,6 +719,8 @@ class ClimbScene:
             if ledge.piece:
                 for color, polygon in ledge_faces(ledge):
                     draw.polygon([(x - cx, y - cy) for x, y in polygon], fill=color)
+            if ledge.chapter >= SPACE_CHAPTER:
+                self._orbit_ledge(draw, ledge, cx, cy)
             if not ledge.slick:
                 continue
             start, end = ledge.x + 15, ledge.right - 15
@@ -736,6 +732,8 @@ class ClimbScene:
         self._altitude_effects(frame, state, kind)
         self._sabotage_art(frame, draw, state, cx, cy)
         x, y = state["x"] - cx, state["y"] - cy
+        if state["ufo"]:
+            self._ufo_beam(frame, state["ufo"], cx, cy, x, y)
         flying = ascension and ascension["stage"] != "arrived"
         elapsed = ascension["elapsed"] if flying else 0
         show_jet = flying and 0.19 <= elapsed < ASCENSION_TIME - 0.20
@@ -750,17 +748,91 @@ class ClimbScene:
                 if show_jet:
                     t = clamp((elapsed - 0.19) / 0.62, 0, 1)
                     self.ascension_fx.aircraft(frame, x, y - 100, elapsed, state["facing"], 0.62 + 0.23 * t, 0.24 + 0.70 * t)
+            elif ascension["stage"] == "cruise":
+                self.ascension_fx.streaks(frame, elapsed, 1.0)
+                self.ascension_fx.aircraft(frame, x, y - 103, elapsed, state["facing"], 1.12)
             else:
                 t = clamp((ASCENSION_TIME - elapsed) / ASCENSION_APPROACH, 0, 1)
                 self.ascension_fx.shockwave(frame, x, y - 28, elapsed - (ASCENSION_TIME - 0.53))
                 if show_jet:
                     self.ascension_fx.aircraft(frame, x, y - 110, elapsed, state["facing"], 0.63 + 0.22 * t, 0.09 + 0.43 * t)
             self._ascension_hud(frame, state, ascension)
+            self._gift_overlay(frame, state)
             return frame
         if ascension:
             self.ascension_fx.celebration(frame, ascension["arrival_age"])
         self._hud(ImageDraw.Draw(frame), frame, state)
+        self._gift_overlay(frame, state)
         return frame
+
+    @staticmethod
+    def _orbit_ledge(draw, ledge, cx, cy):
+        if ledge.material not in {"steel", "scaffold"}:
+            return
+        x0, x1 = ledge.x + 9, ledge.right - 9
+        y0, y1 = ledge.surface(x0) - cy, ledge.surface(x1) - cy
+        draw.line((x0 - cx, y0 + 1, x1 - cx, y1 + 1), fill=(56, 119, 150), width=8)
+        draw.line((x0 - cx, y0, x1 - cx, y1), fill=(153, 237, 240), width=2)
+        for x in range(round(x0 + 6), round(x1), 29):
+            y = ledge.surface(x) - cy + 9
+            draw.ellipse((x - cx - 2, y - 2, x - cx + 2, y + 2), fill=(244, 206, 128))
+
+    @staticmethod
+    def _ufo_beam(frame, ufo, cx, cy, x, y):
+        beam = ufo["beam"]
+        if beam <= 0:
+            return
+        draw = ImageDraw.Draw(frame, "RGBA")
+        sx, sy = ufo["x"] - cx, ufo["y"] - cy + 27
+        end_y = y - 13
+        for widen, alpha in ((1, 47), (0.71, 51), (0.38, 69)):
+            draw.polygon([(sx - 23 * widen, sy), (sx + 23 * widen, sy),
+                          (x + 102 * widen, end_y), (x - 102 * widen, end_y)],
+                         fill=(95, 244, 218, round(alpha * beam)))
+        for i in range(5):
+            p = (ufo["elapsed"] * 1.2 + i / 5) % 1
+            px, py = x + (sx - x) * p, end_y + (sy - end_y) * p
+            w = 12 + 91 * (1 - p)
+            draw.ellipse((px - w, py - w * .19, px + w, py + w * .19),
+                         outline=(181, 255, 227, round((133 + 82 * p) * beam)), width=2)
+
+    @staticmethod
+    def _gift_overlay(frame, state):
+        reactions = state["gift_reactions"]
+        fuel = state["gift_fuel"]
+        trail = state["effects"].get("gift_trail")
+        if not (reactions or fuel or trail):
+            return
+        draw = ImageDraw.Draw(frame, "RGBA")
+        clock = state["clock"]
+        x, y = state["x"] - state["camera"][0], state["y"] - state["camera"][1] - 45
+        if trail or reactions:
+            began = trail["at"] if trail else reactions[-1][0]
+            life = clamp((clock - began) / 0.94, 0, 1)
+            if life < 1:
+                radius = 46 + life * 99
+                alpha = round(210 * (1 - life) ** 1.3)
+                for i in range(21):
+                    a = i * math.tau / 21 + life * 0.4
+                    px = x + math.cos(a) * radius * (0.72 + i % 3 * .13)
+                    py = y + math.sin(a) * radius * 0.61 + 37 * life
+                    r = 2 + (i % 4) * (1 - life)
+                    color = (254, 222, 139) if i % 3 == 0 else (137, 249, 233)
+                    draw.ellipse((px - r, py - r, px + r, py + r), outline=(*color, alpha), width=2)
+        for row, (_, name, gift, count, effect) in enumerate(reversed(reactions)):
+            top = 555 - 55 * (len(reactions) - row - 1)
+            draw.rounded_rectangle((927, top, 1248, top + 49), radius=8, fill=(11, 34, 48, 230),
+                                   outline=(99, 186, 176, 216), width=1)
+            draw.rounded_rectangle((927, top + 4, 933, top + 45), radius=2, fill=(146, 245, 214, 255))
+            _text(draw, (941, top + 7), f"{name[:10]} · {gift[:8]} ×{count}", 15, PALE)
+            _text(draw, (941, top + 27), effect, 14, (157, 242, 205))
+        if fuel:
+            draw.rounded_rectangle((1025, 622, 1248, 656), radius=6, fill=(11, 34, 48, 223))
+            _text(draw, (1037, 640), f"应援能量 {fuel}", 13, SAGE, "lm")
+            for i in range(GIFT_FUEL_MAX):
+                left = 1120 + 14 * i
+                color = (121, 234, 201, 255) if i < fuel else (77, 107, 119, 190)
+                draw.rounded_rectangle((left, 634, left + 9, 646), radius=2, fill=color)
 
     @staticmethod
     def _ascension_hud(frame, state, flight):
@@ -954,7 +1026,7 @@ class ClimbScene:
         bend = rotate_offset(-facing * 0.30, 1, rotation)
         self._sleeve(draw, screen_point(character.cuffs[1]), (other_x, other_y), bend, far=True)
         _paste(frame, sprite, sprite_x - sprite.width / 2, sprite_y - sprite.height / 2)
-        cold = clamp((4 - state["temperature_c"]) / 15, 0, 1)
+        cold = 0 if state["space"] else clamp((4 - state["temperature_c"]) / 15, 0, 1)
         age = state["clock"] % 1.82
         if cold and age < 0.74 and abs(rotation) < 0.2:
             opacity = cold * math.sin(math.pi * age / 0.74)
@@ -998,11 +1070,10 @@ class ClimbScene:
                 draw.line((px, py, px + hit.nx * 5, py + hit.ny * 5),
                           fill=GOLD if i % 2 else PALE, width=2)
         if "school" in state["effects"]:
-            for i in range(5):
-                w = state["clock"] * 1.4 + i * 1.3
-                px, py = x - facing * (78 + 16 * i), y - 70 + math.sin(w) * 33 + i * 6
-                draw.ellipse((px - 6, py - 3, px + 6, py + 3), fill=(181, 198, 185))
-                draw.polygon([(px - 3, py), (px - 10, py - 4), (px - 10, py + 4)], fill=(155, 171, 159))
+            for i in range(9):
+                wave = state["clock"] * 2.6 + i * 0.72
+                px, py = x - facing * (85 + 19 * (i % 5)) + math.cos(wave) * 18, y - 95 + math.sin(wave) * 45 + i * 7
+                self._fish(draw, px, py, .08 if facing > 0 else math.pi + .08, 2.5 * math.sin(wave * 3), .30)
 
     @staticmethod
     def _sleeve(draw, shoulder, hand, bend, *, far=False):
@@ -1143,7 +1214,7 @@ class ClimbScene:
                     fill=(*color, round(30 + 220 * fade * power)), width=2)
 
     def _rescue(self, draw, state, x, cy):
-        y = min(HEIGHT - 38, WATER_Y - cy)
+        y = min(HEIGHT - 38, state["y"] - cy)
         t = state["recovery_left"]
         if not state["boat_riding"]:
             r = 22 + 22 * (1.5 - min(t, 1.5))
@@ -1219,6 +1290,10 @@ class ClimbScene:
                     status, status_color = "喷发中", ICE
                 elif kind == "magnet" and kind in effects:
                     status, status_color = f"剩{effects[kind]['jumps']}跳", ICE
+                elif kind == "school" and kind in effects:
+                    status, status_color = f"护航{effects[kind]['jumps']}跳", SAGE
+                elif kind == "step" and "ledge" in effects.get(kind, {}):
+                    status, status_color = "已成形", SAGE
                 elif kind == "torpedo" and kind in effects:
                     status, status_color = "来袭", CORAL
                 elif kind == "torpedo" and "torpedo_blast" in effects:
@@ -1305,7 +1380,9 @@ class ClimbScene:
             draw.rounded_rectangle((26, 619, right, 661), radius=8, fill=INK)
             draw.rounded_rectangle((26, 619, 31, 661), radius=2, fill=accent)
             _text(draw, (43, 640), notice, 18, accent, "lm")
-        if state["charging"]:
+        if state["ufo"]:
+            _text(draw, (640, 673), "UFO 牵引 · 正在送往更高平台", 18, ICE, "mm")
+        elif state["charging"]:
             x, y = 497, 689
             draw.rounded_rectangle((x, y, x + 285, y + 9), radius=4, fill=(63, 64, 54))
             draw.rounded_rectangle((x, y, x + max(6, round(285 * state["power"])), y + 9),

@@ -11,6 +11,7 @@ from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_climb_construction import ROOT, box, camera, color, cylinder, light, member, mesh
+from build_climb_orbit import animate_ufo, orbit_world
 from climb_course import LEDGES, altitude_at, scenery_height
 
 
@@ -286,10 +287,10 @@ def continuous_world(scene):
         cylinder(quarry, "Aggregate silo", (22 + 4.2 * i, 65, 127), 1.52, 6.7, concrete, 18)
 
 
-def export(scene, filename):
+def geometry(objects):
     positions, indices, normals, foundations = [], [], [], []
     all_corner_normals, all_corner_colors, styles = [], [], []
-    for item in scene.objects:
+    for item in objects:
         if item.type != "MESH":
             continue
         offset = len(positions)
@@ -300,6 +301,7 @@ def export(scene, filename):
         positions.extend(tuple(world @ vertex.co) for vertex in data.vertices)
         indices.extend(tuple(offset + vertex for vertex in tri.vertices) for tri in data.loop_triangles)
         bedrock_count = item.get("bedrock_count", 0)
+        orbital_tint = data.color_attributes.get("OrbitTint")
         if bedrock_count:
             average = np.mean([list(mat["srgb"]) for mat in data.materials[:bedrock_count]], axis=0)
         for tri in data.loop_triangles:
@@ -325,6 +327,8 @@ def export(scene, filename):
                         snow = np.array(list(data.materials[-1]["srgb"]))
                         tint = tint * (1 - cover) + snow * cover
                     corner_colors.append(np.clip(tint, 0, 255))
+                elif orbital_tint is not None:
+                    corner_colors.append(tuple(round(float(value) * 255) for value in orbital_tint.data[index].color[:3]))
                 else:
                     corner_colors.append(ink)
             all_corner_normals.append(corner_normals)
@@ -333,21 +337,18 @@ def export(scene, filename):
         foundations.extend([bool(item.get("foundation"))] * len(data.loop_triangles))
     vertices = np.asarray(positions, dtype=np.float32)
     triangles = np.asarray(indices, dtype=np.uint16 if len(vertices) <= 65536 else np.uint32)
-    np.savez_compressed(filename, vertices=vertices, triangles=triangles,
-                       normals=np.asarray(normals, dtype=np.float32),
-                       foundation=np.asarray(foundations),
-                       corner_normals=np.asarray(all_corner_normals, dtype=np.float32),
-                       corner_colors=np.asarray(all_corner_colors, dtype=np.uint8),
-                       style=np.asarray(styles, dtype=np.uint8))
-    print(f"{filename.name}: {len(vertices)} vertices, {len(triangles)} triangles")
+    return {"vertices": vertices, "triangles": triangles, "normals": np.asarray(normals, dtype=np.float32),
+            "foundation": np.asarray(foundations), "corner_normals": np.asarray(all_corner_normals, dtype=np.float32),
+            "corner_colors": np.asarray(all_corner_colors, dtype=np.uint8), "style": np.asarray(styles, dtype=np.uint8)}
 
 
 def build():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     ASSETS.mkdir(parents=True, exist_ok=True)
     scene = bpy.context.scene
-    scene.name = "One mountain · Sea to summit"
+    scene.name = "Continuous ascent · Sea to orbit"
     continuous_world(scene)
+    ufo = orbit_world(scene, palette)
     scene.unit_settings.system = "METRIC"
     scene.world = bpy.data.worlds.new("Coastal air")
     scene.world.color = (.23, .32, .44)
@@ -363,7 +364,12 @@ def build():
     light(scene, "High-left sun", "SUN", (-18, -24, 34), (0, 35, 5), 2.1, (1, .93, .81), .24)
     light(scene, "Blue daylight bounce", "SUN", (20, -8, 12), (0, 38, 6), .65, (.67, .81, 1), .30)
     bpy.context.view_layer.update()
-    export(scene, ASSETS / "world.npz")
+    world = geometry(item for item in scene.objects if item.parent != ufo)
+    visitor = geometry(ufo.children)
+    np.savez_compressed(ASSETS / "world.npz", **world, **{f"ufo_{key}": value for key, value in visitor.items()})
+    print(f"world.npz: {len(world['triangles'])} scenery triangles, {len(visitor['triangles'])} UFO triangles")
+    animate_ufo(scene, ufo, view)
+    scene.frame_set(1)
     for screen in bpy.data.screens:
         for area in screen.areas:
             if area.type == "VIEW_3D":

@@ -49,6 +49,7 @@
     <select id="effect">
       <option>指路</option><option>打气</option><option>接住</option>
       <optgroup label="援助礼物">
+        <option value="gift_support">普通礼物 · 应援能量</option>
         <option value="boat">打捞艇</option><option value="step">泡泡踏板</option>
         <option value="school">鱼群跟拍</option>
       </optgroup>
@@ -65,6 +66,9 @@
       </optgroup>
       <optgroup label="大航海">
         <option value="ascension">上舰 · 得道飞升</option>
+      </optgroup>
+      <optgroup label="太空事件">
+        <option value="ufo">UFO 牵引</option>
       </optgroup>
     </select>
     <button id="simulate" type="button">模拟一次</button>
@@ -121,9 +125,11 @@
       auto.setAttribute('aria-pressed', String(!autoEnabled));
       activate.hidden = state.active;
       if (state.weather?.kind && document.activeElement !== weather) weather.value = state.weather.kind;
+      weather.disabled = !!state.space;
       const climbing = !state.auto ? '已暂停' : state.finished
         ? `已登顶 · ${state.result_left} 秒后续局` : state.ascension
-          ? `大航海飞升 · ${Math.round(state.ascension.progress * 100)}%` : `自动攀爬 · 第 ${state.round} 局`;
+          ? `大航海飞升 · ${Math.round(state.ascension.progress * 100)}%` : state.ufo
+            ? 'UFO 牵引中' : `${state.space ? '太空攀爬' : '自动攀爬'} · 第 ${state.round} 局`;
       const sky = `${state.weather?.enabled ? `天气 ${state.weather.name} · ` : ''}` +
         `海拔 ${state.height} m · ${state.temperature_c.toFixed(1)} °C · `;
       const voice = !state.active ? '当前节目未选中' : !state.voice ? '语音已关闭'

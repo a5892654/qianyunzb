@@ -12,6 +12,7 @@ BASE_Y = 553
 WATER_Y = 704
 STEPS_PER_CHAPTER = 132
 PIXELS_PER_ALTITUDE_METER = 25
+SPACE_CHAPTER = 12
 
 
 def altitude_at(y):
@@ -90,6 +91,18 @@ CHAPTERS = (
     Chapter("横风冰壁", ("snow", "granite"), (112, 176), (126, 155), 26, 57, 210),
     Chapter("云上断脊", ("granite", "limestone", "snow"), (108, 165), (128, 157), 28, 64, 245),
     Chapter("晨曦峰肩", ("granite", "snow", "steel"), (103, 154), (130, 159), 30, 71, 285),
+    Chapter("云冠航标", ("steel", "basalt"), (169, 238), (125, 145), 8),
+    Chapter("平流层观测站", ("scaffold", "steel"), (172, 234), (125, 145), 10),
+    Chapter("电离层天线带", ("steel", "basalt"), (165, 221), (125, 145), 10),
+    Chapter("近地轨道", ("basalt", "steel"), (158, 218), (125, 145), 11),
+    Chapter("废弃卫星阵列", ("scaffold", "steel"), (167, 227), (125, 145), 8),
+    Chapter("陨石航道", ("basalt", "granite"), (155, 207), (125, 145), 14),
+    Chapter("微光太阳翼", ("steel", "scaffold"), (161, 219), (125, 145), 8),
+    Chapter("冰尘回廊", ("snow", "basalt"), (152, 200), (125, 145), 14),
+    Chapter("星环碎片带", ("basalt", "steel"), (153, 212), (125, 145), 12),
+    Chapter("无声轨道", ("granite", "basalt"), (152, 204), (125, 145), 15),
+    Chapter("极光转接站", ("scaffold", "steel"), (163, 219), (125, 145), 10),
+    Chapter("星海终点", ("steel", "snow", "basalt"), (154, 211), (125, 145), 13),
 )
 
 # Each stretch has a different silhouette and transfer rhythm.
@@ -197,7 +210,7 @@ def _make_course():
     checkpoints = [0]
     y = ledges[-1].y
     center = round(ledges[-1].center)
-    for chapter, design in enumerate(CHAPTERS):
+    for chapter, design in enumerate(CHAPTERS[:SPACE_CHAPTER]):
         rng = random.Random(1799 + chapter * 113)
         first = 3 if not chapter else 0
         for step in range(first, STEPS_PER_CHAPTER):
@@ -219,7 +232,7 @@ def _make_course():
             width = max(96, min(rng.randint(*design.width) + extra_width,
                                 2 * (distance - clearance) - previous_width))
             entry = step == 0
-            summit = chapter == len(CHAPTERS) - 1 and step == STEPS_PER_CHAPTER - 1
+            summit = chapter == SPACE_CHAPTER - 1 and step == STEPS_PER_CHAPTER - 1
             if entry or summit:
                 width = max(width, min(236, 2 * (distance - clearance) - previous_width))
             material = design.materials[(step + step // 5) % len(design.materials)]
@@ -246,10 +259,43 @@ def _make_course():
             ledges[index] = replace(ledges[index], model=CONSTRUCTION_MODELS[
                 (order + 2 * (chapter - 6)) % len(CONSTRUCTION_MODELS)])
     _add_objects(ledges, checkpoints)
+    _add_orbit(ledges, checkpoints)
     return tuple(ledges), tuple(checkpoints)
 
 
+def _add_orbit(ledges, checkpoints):
+    ground_y = ledges[-1].y
+    climb_span = BASE_Y - ground_y
+    stages = len(CHAPTERS) - SPACE_CHAPTER
+    count = stages * STEPS_PER_CHAPTER
+    terrain = {"steel": "轨道舱外沿", "scaffold": "卫星太阳翼", "basalt": "陨石落脚面",
+               "granite": "陨石落脚面", "snow": "冰晶碎片"}
+    center = ledges[-1].center
+    for zone, design in enumerate(CHAPTERS[SPACE_CHAPTER:], SPACE_CHAPTER):
+        checkpoints.append(len(ledges))
+        rng = random.Random(7728 + zone * 401)
+        for step in range(STEPS_PER_CHAPTER):
+            level = (zone - SPACE_CHAPTER) * STEPS_PER_CHAPTER + step + 1
+            summit = level == count
+            y = ground_y - round(climb_span * level / count)
+            if not summit:
+                y += rng.randrange(-6, 7)
+            material = design.materials[(step + step // 7) % len(design.materials)]
+            width = 238 if summit else rng.randint(*design.width)
+            spacing = max((width + ledges[-1].width) // 2 + 16, rng.randint(188, 279))
+            side = 1 if (step + step // 7 + zone) % 2 else -1
+            if not 165 <= center + spacing * side <= 1115:
+                side = -side
+            center += spacing * side
+            entry = step == 0
+            slope = 0 if entry or summit else rng.randint(-design.slope, design.slope)
+            ledges.append(Ledge(round(center - width / 2), y, width, rng.randint(42, 69),
+                                design.name if entry or summit else "", material, slope, zone,
+                                terrain="星海终点" if summit else terrain[material]))
+
+
 LEDGES, CHECKPOINTS = _make_course()
+SPACE_ENTRY = CHECKPOINTS[SPACE_CHAPTER]
 _ELEVATIONS = tuple(-ledge.y for ledge in LEDGES)
 _CHAPTER_ELEVATIONS = tuple(_ELEVATIONS[index] for index in CHECKPOINTS)
 MAX_SOLID_REACH = max(ledge.underside(0) + abs(ledge.slope) / 2 for ledge in LEDGES)
