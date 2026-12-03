@@ -46,6 +46,7 @@ from wage_audio import WageSfx, SOUNDS as WAGE_SOUNDS
 from climb import Climb, TITLE as CLIMB_TITLE, validate_settings as validate_climb_settings
 from climb_web import bind_climb, climb_narrating, run_climb
 from live_climb import ClimbScene
+from fatfish_web import FatfishSession, TITLE as FATFISH_TITLE, bind_fatfish, run_fatfish
 from wishlist import WishlistActions, validate_settings as validate_wishlist_settings
 
 os.makedirs(config.LOG_DIR, exist_ok=True)
@@ -134,6 +135,7 @@ class App:
         self.wage_sfx = WageSfx(self)
         self.climb = Climb(lambda: self.cfg.get("climb", {}))
         self.climb_scene = ClimbScene(self.climb, config.WEB_DIR)
+        self.fatfish = FatfishSession(self, config.BASE_DIR)
         self.gift_banner = GiftBanner()
         self.broadcast = Broadcast(self)
         self.livehime = LivehimeController(self)
@@ -176,6 +178,8 @@ class App:
         if (climb is not None and self._is_climb()
                 and (climb.watchers or self.broadcast.capture.previewing)):
             climb.on_event(ev)
+        if getattr(self, "fatfish", None) is not None:
+            self.fatfish.on_live_event(ev)
         self.pipe.on_event(ev)
 
     # ---------- 后台任务 ----------
@@ -282,8 +286,10 @@ class App:
             return "start" if self.engine_idle else ""
         if not known:
             return ""
-        if (getattr(self, "climb", None) is not None and self.cfg["tts"].get("enabled", True)
-                and climb_narrating(self)):
+        fatfish = getattr(self, "fatfish", None)
+        if self.cfg["tts"].get("enabled", True) and (
+                (getattr(self, "climb", None) is not None and climb_narrating(self))
+                or (fatfish is not None and fatfish.narrating)):
             self._engine_offline_since = None
             return ""
         if self._engine_offline_since is None:
@@ -340,7 +346,12 @@ class App:
     def _is_climb(self) -> bool:
         return self._active_game() == "climb"
 
+    def _is_fatfish(self) -> bool:
+        return self._active_game() == "fatfish"
+
     def _game_name(self) -> str:
+        if self._is_fatfish():
+            return FATFISH_TITLE
         if self._is_climb():
             return CLIMB_TITLE
         if self._is_wage():
@@ -386,6 +397,8 @@ class App:
         return result
 
     def _game_cfg(self) -> dict:
+        if self._is_fatfish():
+            return self.cfg.get("fatfish", {})
         if self._is_climb():
             return self.cfg.get("climb", {})
         if self._is_wage():
@@ -397,7 +410,7 @@ class App:
         return self.cfg.get("dtgame", {})
 
     def _autoplay_enabled(self) -> bool:
-        if self._is_climb():
+        if self._is_climb() or self._is_fatfish():
             return False
         if self._is_wage():
             return bool(self.cfg.get("wage", {}).get("enabled", True))
@@ -544,6 +557,8 @@ class App:
         return await asyncio.to_thread(self._sts2_alive)
 
     def _game_alive(self) -> bool:
+        if self._is_fatfish():
+            return self.fatfish.connected
         if self._is_wage() or self._is_climb():
             return True
         if self._is_stardew():
@@ -554,6 +569,8 @@ class App:
 
     def dt_ready(self) -> tuple[bool, str]:
         """托管前的体检：模型配好没有、游戏在不在。"""
+        if self._is_fatfish():
+            return (True, "") if self.fatfish.available else (False, "找不到大肥鱼吞噬天地的 dist 目录")
         if self._is_wage() or self._is_climb():
             return True, ""
         why = self._config_problem()
@@ -587,6 +604,8 @@ class App:
 
     def start_dt(self, new_run: bool = False) -> dict:
         """只建 Player 并丢进事件循环，游戏启动/体检放到 async 那一侧做。"""
+        if self._is_fatfish():
+            return self.open_fatfish(run=True, new_run=new_run)
         if self._is_climb():
             state = self.climb.snapshot()
             if state["auto"] and not new_run:
@@ -737,9 +756,24 @@ class App:
         except BridgeError:
             return False
 
+    def open_fatfish(self, *, run=False, new_run=False):
+        if not self.fatfish.available:
+            return {"ok": False, "error": "找不到大肥鱼吞噬天地的 dist 目录，请把 fatfish-world 放在千音同级目录"}
+        connected = self.fatfish.connected
+        if not connected:
+            try:
+                open_ui(f"http://127.0.0.1:{int(self.cfg.get('web_port', 8787))}/fatfish/")
+            except OSError as error:
+                return {"ok": False, "error": f"无法打开吞噬游戏窗口：{error}"}
+        if run:
+            self.fatfish.control(True, reset=new_run or self.fatfish.state.get("state") == "lost")
+        return {"ok": True, "already": connected}
+
     async def stop_dt(self) -> dict:
         if getattr(self, "climb", None) is not None and self._is_climb():
             self.climb.set_auto(False)
+        if getattr(self, "fatfish", None) is not None:
+            self.fatfish.control(False)
         player, task = self.dt, self.dt_task
         if player:
             player.stop()
@@ -793,7 +827,7 @@ class App:
 
     async def resume_dt(self, new_run: bool = False) -> dict:
         asyncio.create_task(self._ensure_engine())
-        if self._is_climb():
+        if self._is_climb() or self._is_fatfish():
             return self.start_dt(new_run=new_run)
         if self._is_wage():
             async with self.dt_resume_lock:
@@ -849,6 +883,8 @@ class App:
         游戏起不来是真开不了播（没画面可采）；代打起不来只警告，直播照常——
         模型没配好不该让观众看不到画面。
         """
+        if self._is_fatfish():
+            return await self.resume_dt()
         if self._is_climb():
             await self.resume_dt()
             return {"ok": True, "launched": False}
@@ -966,6 +1002,8 @@ def build_web(app: App):
 
     if getattr(app, "climb", None) is not None:
         bind_climb(routes, app, page)
+    if getattr(app, "fatfish", None) is not None:
+        bind_fatfish(routes, app)
 
     @routes.get("/")
     async def index(_):
@@ -1170,10 +1208,13 @@ def build_web(app: App):
                 validate_climb_settings({**app.cfg.get("climb", {}), **patch["climb"]})
             except ValueError as error:
                 return web.json_response({"ok": False, "error": str(error)}, status=400)
+        if "fatfish" in patch and (not isinstance(patch["fatfish"], dict) or set(patch["fatfish"]) != {"narrate"}
+                                  or type(patch["fatfish"]["narrate"]) is not bool):
+            return web.json_response({"ok": False, "error": "吞噬天地解说设置无效"}, status=400)
         if "game" in patch:
             game_patch = patch["game"]
             if (not isinstance(game_patch, dict) or set(game_patch) != {"active"}
-                    or game_patch["active"] not in ("demontower", "stardew", "sts2", "wage", "climb")):
+                    or game_patch["active"] not in ("demontower", "stardew", "sts2", "wage", "climb", "fatfish")):
                 return web.json_response({"ok": False, "error": "未知的播放类型"}, status=400)
             if game_patch["active"] != app._active_game():
                 broadcast = app.broadcast
@@ -1385,6 +1426,8 @@ def build_web(app: App):
                 marks = ("stardew", "星露谷")
             elif app._active_game() == "sts2":
                 marks = ("slay the spire", "杀戮尖塔", "spire")
+            elif app._active_game() == "fatfish":
+                marks = ("大肥鱼吞噬天地",)
             else:
                 marks = ("demontower", "godot", "恶魔之塔")
             chosen = next((w for w in (data.get("windows") or [])
@@ -1959,13 +2002,16 @@ def build_web(app: App):
             engine_ready = await ttsd.alive(tts_cfg)
         else:
             engine_ready = app.engine_ready.is_set()
+        kind = app._active_game()
+        connected = await asyncio.to_thread(app._game_alive)
+        fatfish = app.fatfish if kind == "fatfish" else None
         return web.json_response({
-            "app": "WhaleTalk", "running": bool(app.dt and app.dt.running),
+            "app": "WhaleTalk", "running": fatfish.playing if fatfish else bool(app.dt and app.dt.running),
             "starting": bool(app.dt and not app.engine_ready.is_set()),
             "engine_ready": engine_ready,
-            "game_running": await asyncio.to_thread(app.game.running),
-            "connected": await asyncio.to_thread(app._game_alive),
-            "game_kind": app._active_game(),
+            "game_running": connected if fatfish else await asyncio.to_thread(app.game.running),
+            "connected": connected,
+            "game_kind": kind,
         })
 
     @routes.post("/api/dtgame/resume")
@@ -1999,6 +2045,13 @@ def build_web(app: App):
             state = app.climb.snapshot()
             info.update(running=state["auto"], turns=state["turns"], game_running=True, ready=True, why="",
                         game_text=f"第 {state['round']} 局 · {state['zone']} · 最高 {state['best']} m")
+            return web.json_response(info)
+        if kind == "fatfish":
+            game = app.fatfish
+            info.update(running=game.playing, turns=game.state.get("eaten", 0), game_running=game.connected,
+                        ready=game.available, why="" if game.available else "找不到大肥鱼吞噬天地的 dist 目录",
+                        game_text="吞噬中" if game.playing else "游戏窗口已连接" if game.connected else "")
+            info["ai_status"] = getattr(app, "fatfish_ai_status", "")
             return web.json_response(info)
         if kind == "wage":
             info["game_text"] = app.dt.status_text() if app.dt and hasattr(app.dt, "status_text") else ""
@@ -2046,6 +2099,14 @@ def build_web(app: App):
 
     @routes.post("/api/dtgame/launch")
     async def dt_launch(_):
+        if app._is_fatfish():
+            result = await app.resume_dt()
+            if result.get("ok"):
+                for _ in range(30):
+                    if app.fatfish.connected:
+                        break
+                    await asyncio.sleep(.2)
+            return web.json_response(result)
         if await asyncio.to_thread(app._game_alive):
             return web.json_response({"ok": True, "already": True})
         res = await app.game.launch_and_wait(app._game_alive)
@@ -2055,7 +2116,7 @@ def build_web(app: App):
 
     @routes.post("/api/dtgame/stopgame")
     async def dt_stopgame(_):
-        if app._is_wage() or app._is_climb():
+        if app._is_wage() or app._is_climb() or app._is_fatfish():
             return web.json_response({"ok": True, "program": True})
         ok = app.game.stop()
         return web.json_response({"ok": ok})
@@ -2078,6 +2139,20 @@ def build_web(app: App):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         wapp.cleanup_ctx.append(climb_context)
+    if getattr(app, "fatfish", None) is not None:
+        async def fatfish_context(_):
+            task = asyncio.create_task(run_fatfish(app))
+            try:
+                yield
+            finally:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        async def close_fatfish_socket(_):
+            socket = app.fatfish.socket
+            if socket is not None:
+                await socket.close()
+        wapp.cleanup_ctx.append(fatfish_context)
+        wapp.on_shutdown.append(close_fatfish_socket)
     wapp.add_routes(routes)
     wapp.router.add_static("/static", config.WEB_DIR)
     return wapp

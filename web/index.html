@@ -166,6 +166,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
           <option value="sts2">杀戮尖塔 2</option>
           <option value="wage">上班摸鱼 · 互动直播</option>
           <option value="climb">大肥鱼爬出海</option>
+          <option value="fatfish">大肥鱼吞噬天地</option>
         </select>
       </label>
       <label class="f" style="max-width:200px;margin:0">AI 直播风格
@@ -274,7 +275,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
   </div>
   <div class="card">
     <div class="row">
-      <label class="f" style="max-width:260px">播放类型<select id="broadcastGameSelect" data-k="game.active"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼 · 互动直播</option><option value="climb">大肥鱼爬出海</option></select></label>
+      <label class="f" style="max-width:260px">播放类型<select id="broadcastGameSelect" data-k="game.active"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼 · 互动直播</option><option value="climb">大肥鱼爬出海</option><option value="fatfish">大肥鱼吞噬天地</option></select></label>
       <button class="btn b" id="broadcastDtStart" style="margin-top:18px">启动代打</button>
       <button class="btn" id="broadcastDtStop" style="margin-top:18px">暂停代打</button>
       <span class="hint" id="broadcastDtState" style="margin-top:18px">代打未启动</span>
@@ -283,6 +284,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
     <div class="row" id="broadcastWindowRow"><label class="f">要直播的游戏窗口<select id="broadcastWindow"><option value="">请先启动游戏，再刷新窗口</option></select></label><button class="btn" id="broadcastLaunchGame" style="margin-top:18px">启动游戏</button><button class="btn" id="broadcastRefreshSources" style="margin-top:18px">刷新窗口</button></div>
     <div class="hint" id="broadcastProgramHint" style="display:none">上班摸鱼不需要游戏窗口：预览时由千音直接渲染工资条、WageSlave 代码窗口和工位画面，再叠加 Live2D 皮套。分区请在直播姬里选「虚拟主播 / 虚拟日常」。</div>
     <div class="row" id="broadcastClimbRow" style="display:none"><a class="btn" href="/climb" target="_blank" rel="noopener">打开攀爬画面</a><button class="btn" id="broadcastClimbReset">从头开爬</button><span class="hint">出画后自动攀爬，也可在页面里模拟观众互动；「从头开爬」会清空当前进度、从旧船坞重新开始第一局。</span></div>
+    <p class="hint" id="broadcastFatfishHint" style="display:none">先启动吞噬和解说，再选「大肥鱼吞噬天地」窗口采集。口播随千音的声音输出。</p>
     <div class="row" id="broadcastSharkSoundRow" style="display:none;margin-top:10px">
       <label class="c"><input id="broadcastSharkSound" type="checkbox" data-k="wage.boss_sfx_enabled">鲨总声音</label>
       <span class="hint" id="broadcastSharkSoundState">已开启 · 查岗、派活时播放搞怪音效</span>
@@ -558,6 +560,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
           <option value="sts2">杀戮尖塔 2</option>
           <option value="wage">上班摸鱼 · 互动直播</option>
           <option value="climb">大肥鱼爬出海</option>
+          <option value="fatfish">大肥鱼吞噬天地</option>
         </select>
       </label>
     </div>
@@ -677,6 +680,10 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
       <p class="hint">皮套需先在「Live2D」页开启叠加并选择模型；横向/纵向填皮套中心在画面中的比例位置，可边预览边调。</p>
       <label class="c"><input type="checkbox" data-k="climb.weather">动态天气（每 9–14 跳轮换：晴朗 / 顺风 / 逆风 / 阵风 / 雷雨 / 浓雾，高处会起暴风雪）</label>
       <label class="c"><input type="checkbox" data-k="climb.narrate">开场介绍、攀爬解说和互动语音</label>
+    </div>
+    <div data-game="fatfish" style="display:none">
+      <label class="c"><input type="checkbox" data-k="fatfish.narrate">开场、赛况和观众道具的 AI 解说</label>
+      <p class="hint">跟「大肥鱼爬出海」共用口播节奏。普通解说会给观众回复让路。</p>
     </div>
     <div data-game="wage" style="display:none">
       <p class="hint">参考大肥鱼的上班摸鱼节目，分区「虚拟主播 → 虚拟日常」。主播在蓝色工位上写代码，倒计时走完结算工资。弹幕「摸鱼 / 偷懒」让本轮白干；摸鱼期间发「老板来了 / 抓包」触发鲨总查岗、扣薪，工资不足时显示倒欠公司。真实礼物、醒目留言和上舰增加工资与手速。工资达标后下班，稍后重新打卡。直接生成画面，不需要游戏窗口；在「一键开播 → 皮套上镜」开启 Live2D。节目字幕独立显示，暂停摸鱼会冻结进度。</p>
@@ -1258,7 +1265,7 @@ function renderGameSettings() {
   $$('[data-game]').forEach(el => { el.style.display = el.dataset.game === game ? '' : 'none'; });
   const title = $('#dtTitle');
   const titles = {stardew: '星露谷物语 · 自动托管', sts2: '杀戮尖塔 2 · 自动托管',
-                  wage: '上班摸鱼 · 互动直播', climb: '大肥鱼爬出海'};
+                  wage: '上班摸鱼 · 互动直播', climb: '大肥鱼爬出海', fatfish: '大肥鱼吞噬天地'};
   if (title) title.textContent = titles[game] || '恶魔之塔 Zero · 自动托管';
   const dashboard = $('#dtGameSelect');
   if (dashboard && document.activeElement !== dashboard) dashboard.value = game;
@@ -1269,6 +1276,7 @@ function renderGameSettings() {
   const wage = game === 'wage';
   const program = isProgramType(game);
   $('#broadcastClimbRow').style.display = game === 'climb' ? '' : 'none';
+  $('#broadcastFatfishHint').style.display = game === 'fatfish' ? '' : 'none';
   $('#broadcastSharkSoundRow').style.display = wage ? '' : 'none';
   renderSharkSound();
   const windowRow = $('#broadcastWindowRow');
@@ -1510,7 +1518,7 @@ $('#dtStart').onclick = () => dtAction(async () => {
   $('#dtHint').textContent = '正在启动游戏并恢复存档…';
   const r = await api('/api/dtgame/resume', {new_run: false});
   if (!r.ok) throw new Error(r.error || '代打启动失败');
-  toast(r.already ? '代打已经在运行' : '已启动代打，等待语音就绪');
+  toast(CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : r.already ? '代打已经在运行' : '已启动代打，等待语音就绪');
 });
 $('#dtStop').onclick = () => dtAction(async () => {
   const r = await api('/api/dtgame/stop', {});
@@ -1536,6 +1544,7 @@ async function pollDt() {
     const isSts2 = r.game_kind === 'sts2';
     const isWage = r.game_kind === 'wage';
     const isClimb = r.game_kind === 'climb';
+    const isFatfish = r.game_kind === 'fatfish';
     const office = r.wage?.office;
     if (isWage && office) {
       const round = office.round;
@@ -1570,7 +1579,7 @@ async function pollDt() {
       arcade.textContent = bits.length ? bits.join(' · ')
         : '暂无进行中的挑战：发「摸鱼钓鱼 / 工位撸猫 / 冲咖啡 / 抽屉寻宝」开玩，再发「提竿 / 摸摸 / 加奶 / 加糖 / 加冰 / 加浓 / 抽屉1-3」参与，「摸鱼图鉴」查收集。';
     }
-    const isApiGame = isStardew || isSts2 || isWage || isClimb;
+    const isApiGame = isStardew || isSts2 || isWage || isClimb || isFatfish;
     if (r.game_kind && CFG.game) CFG.game.active = r.game_kind;
     renderGameSettings();
     const scr = r.game && r.game.screen ? r.game.screen : '';
@@ -1585,10 +1594,10 @@ async function pollDt() {
         : (scr ? (names[scr] || scr) : (r.game_running ? '启动中' : '未启动')));
     $('#dtTurns').textContent = r.turns || 0;
 
-    $('#dtStart').textContent = isWage ? '上班 / 开始摸鱼' : (isClimb ? '继续攀爬' : '启动 / 继续代打');
+    $('#dtStart').textContent = isFatfish ? '启动吞噬和解说' : isWage ? '上班 / 开始摸鱼' : (isClimb ? '继续攀爬' : '启动 / 继续代打');
     $('#dtStop').textContent = isWage ? '暂停摸鱼' : '暂停';
-    $('#dtLaunch').style.display = isWage || isClimb ? 'none' : '';
-    $('#dtStopGame').style.display = isWage || isClimb ? 'none' : '';
+    $('#dtLaunch').style.display = isWage || isClimb || isFatfish ? 'none' : '';
+    $('#dtStopGame').style.display = isWage || isClimb || isFatfish ? 'none' : '';
     $('#dtStart').disabled = dtBusy || (r.running && r.ready);
     $('#dtStop').disabled = dtBusy || !r.running;
     $('#dtLaunch').disabled = dtBusy || r.game_running;
@@ -1596,6 +1605,10 @@ async function pollDt() {
     if (dtBusy) return;
     if (dtError) {
       $('#dtHint').textContent = dtError;
+    } else if (isFatfish) {
+      $('#dtHint').textContent = r.ai_status || r.why || (r.running
+        ? '吞噬和解说已接入千音，正常弹幕和礼物可在游戏画面生效。'
+        : '点击「启动吞噬和解说」打开游戏并继续本机进度。');
     } else if (r.running && r.ready) {
       $('#dtHint').textContent = isWage
         ? '摸鱼节目运行中：弹幕「摸鱼」「老板来了」和礼物都会改变工资；开播页预览后即可把画面播出去。'
@@ -1624,15 +1637,15 @@ async function pollDt() {
     const bStart = $('#broadcastDtStart'), bStop = $('#broadcastDtStop'), bState = $('#broadcastDtState');
     if (bStart) {
       bStart.disabled = broadcastDtBusy || (r.running && r.ready);
-      bStart.textContent = isWage ? '开始摸鱼' : (isClimb ? '继续攀爬' : '启动代打');
+      bStart.textContent = isFatfish ? '启动吞噬和解说' : isWage ? '开始摸鱼' : (isClimb ? '继续攀爬' : '启动代打');
     }
     if (bStop) {
       bStop.disabled = broadcastDtBusy || !r.running;
-      bStop.textContent = isWage ? '暂停摸鱼' : (isClimb ? '暂停攀爬' : '暂停代打');
+      bStop.textContent = isFatfish ? '暂停吞噬' : isWage ? '暂停摸鱼' : (isClimb ? '暂停攀爬' : '暂停代打');
     }
     const bClimbReset = $('#broadcastClimbReset');
     if (bClimbReset) bClimbReset.disabled = broadcastDtBusy;
-    if (bState) bState.textContent = isClimb
+    if (bState) bState.textContent = isFatfish ? (r.running ? '正在吞噬' : '吞噬未启动') : isClimb
       ? (r.running ? r.game_text || '自动攀爬' : '攀爬已暂停')
       : r.running
       ? (isWage ? `节目运行中 · ${r.game_text || ''}` : (isApiGame ? `代打运行中 · ${r.game_text || ''}` : '代打运行中'))
@@ -2596,7 +2609,7 @@ async function broadcastDtAction(fn) {
 $('#broadcastDtStart').onclick = () => broadcastDtAction(async () => {
   const r = await api('/api/dtgame/resume', {new_run: false});
   if (!r.ok) throw new Error(r.error || '启动代打失败');
-  toast(isWageType() ? (r.already ? '摸鱼节目已在运行' : '摸鱼节目已启动') : (r.already ? '代打已经在运行' : '已启动代打'));
+  toast(CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : isWageType() ? (r.already ? '摸鱼节目已在运行' : '摸鱼节目已启动') : (r.already ? '代打已经在运行' : '已启动代打'));
   await refreshBroadcastSources().catch(() => {});
 });
 $('#broadcastDtStop').onclick = () => broadcastDtAction(async () => {

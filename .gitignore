@@ -56,3 +56,6 @@ _*.png
 !live2d-models/DeepSeek免费公皮/
 !live2d-models/DeepSeek免费公皮/**
 live2d-models/DeepSeek免费公皮/psd/*.psd
+
+# Local verification outputs
+/outputs/

@@ -21,8 +21,12 @@ OPERATION_GAP = 12.0
 
 
 class ClimbPresenter:
-    def __init__(self, app):
+    def __init__(self, app, *, game=None, persona=PERSONA, operation=None, status_attr="climb_ai_status"):
         self.app = app
+        self.game = game if game is not None else app.climb
+        self.persona = persona
+        self.operation = operation
+        self.status_attr = status_attr
         self.brain = Brain()
         self.jobs = {}
         self.drafts = {}
@@ -36,7 +40,7 @@ class ClimbPresenter:
         ai = cfg["ai"]
         if ai.get("backend") == "openai" and not ai.get("openai_key"):
             raise RuntimeError("AI 接口缺少 API Key")
-        local_ai = {**ai, "style": styles.CUSTOM, "persona": PERSONA, "max_chars": 23,
+        local_ai = {**ai, "style": styles.CUSTOM, "persona": self.persona, "max_chars": 23,
                     "reply_max_chars": 24, "timeout": min(8, float(ai.get("timeout", 30))),
                     "transient_context": True, "disable_thinking": "deepseek" in str(ai.get("openai_model", "")).lower(),
                     "completion_tokens": 96}
@@ -44,7 +48,7 @@ class ClimbPresenter:
         told = " / ".join(list(self.recent)[-8:])
         heads = "、".join(line[:4] for line in list(self.recent)[-6:])
         if cue.kind == "operation":
-            instruction = ("说自己接下来打算怎么操作或担心什么，像自言自语；"
+            instruction = self.operation or ("说自己接下来打算怎么操作或担心什么，像自言自语；"
                            "不要描写岩沿、拐角或栈道的形状，别用「这角/这转角/这拐角/这坎/这沿像……」这类开头，"
                            "别声称已经跳成。只提最关键的一点。")
         elif cue.kind == "opening":
@@ -73,20 +77,20 @@ class ClimbPresenter:
                 continue
             try:
                 text, emotion = job.result()
-                self.app.climb_ai_status = ""
+                setattr(self.app, self.status_attr, "")
             except Exception as error:
                 status = "AI 解说暂不可用，请检查 AI 设置"
-                if getattr(self.app, "climb_ai_status", "") != status:
+                if getattr(self.app, self.status_attr, "") != status:
                     self.app.push("log", {"level": "warn", "msg": f"{status}（{type(error).__name__}）"})
-                self.app.climb_ai_status = status
+                setattr(self.app, self.status_attr, status)
                 self.retry_at = now + 15
                 continue
-            if text and not similar_reply(text, self.recent) and self.app.climb.voice_remaining(cue) != 0:
+            if text and not similar_reply(text, self.recent) and self.game.voice_remaining(cue) != 0:
                 self.drafts[lane] = (cue, text, emotion or cue.emotion)
 
     def tick(self, now):
         self._collect(now)
-        game, pipe = self.app.climb, self.app.pipe
+        game, pipe = self.game, self.app.pipe
         for lane, (cue, text, emotion) in list(self.drafts.items()):
             remaining = game.voice_remaining(cue)
             if remaining == 0 or similar_reply(text, self.recent):

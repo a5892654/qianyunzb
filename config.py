@@ -282,6 +282,7 @@ DEFAULTS = {
     # sts2（杀戮尖塔 2）或 wage（上班摸鱼·虚拟区互动节目）
     "game": {"active": "demontower"},
     "climb": dict(CLIMB_DEFAULTS),
+    "fatfish": {"narrate": True},
     "wage": {
         "enabled": True,
         "target": 6000,
