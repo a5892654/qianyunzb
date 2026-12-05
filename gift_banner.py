@@ -93,6 +93,20 @@ class GiftBanner:
             self._queue.append({"name": name, "gift": gift, "num": num, "at": now})
         return True
 
+    def bless(self, name, *, priority=False):
+        name = " ".join(str(name or "").split())[:MAX_NAME] or "观众"
+        item = {"kind": "birthday", "name": name, "priority": bool(priority), "at": time.monotonic()}
+        with self._lock:
+            if priority:
+                self._queue.appendleft(item)
+            else:
+                self._queue.append(item)
+            while len(self._queue) > QUEUE_LIMIT:
+                victim = next((i for i, queued in enumerate(self._queue) if not queued.get("priority")),
+                              len(self._queue) - 1)
+                del self._queue[victim]
+        return True
+
     def apply(self, frame):
         try:
             picked = self._pick(time.monotonic())
@@ -138,7 +152,9 @@ class GiftBanner:
         return (current, now - current["started"]) if current else None
 
     def _tile(self, item, frame_w, frame_h):
-        key = (item["name"], item["gift"], item["num"], frame_w, frame_h)
+        birthday = item.get("kind") == "birthday"
+        key = (("birthday", item["name"], bool(item.get("priority")), frame_w, frame_h) if birthday
+               else (item["name"], item["gift"], item["num"], frame_w, frame_h))
         cached = self._tiles.get(key)
         if cached is not None:
             return cached
@@ -148,12 +164,19 @@ class GiftBanner:
         radius = max(8, round(28 * scale))
         border = max(1, round(2 * scale))
         max_width = max(160, round(frame_w * 0.9))
-        count = f" ×{item['num']}" if item["num"] > 1 else ""
-        parts = [("@", (166, 197, 218, 255), True),
-                 (item["name"], (255, 219, 138, 255), True),
-                 (" 送出了 ", (216, 234, 247, 255), False),
-                 (item["gift"], (255, 255, 255, 255), True),
-                 (count, (255, 219, 138, 255), True)]
+        if birthday:
+            prefix = "★ 祝 " if item.get("priority") else "祝 "
+            parts = [(prefix, (255, 219, 138, 255), True),
+                     (item["name"], (255, 255, 255, 255), True),
+                     (" 生日快乐！", (255, 219, 138, 255), True),
+                     ("今天一起开心过～", (216, 234, 247, 255), False)]
+        else:
+            count = f" ×{item['num']}" if item["num"] > 1 else ""
+            parts = [("@", (166, 197, 218, 255), True),
+                     (item["name"], (255, 219, 138, 255), True),
+                     (" 送出了 ", (216, 234, 247, 255), False),
+                     (item["gift"], (255, 255, 255, 255), True),
+                     (count, (255, 219, 138, 255), True)]
         measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
         def text_width(font_size):

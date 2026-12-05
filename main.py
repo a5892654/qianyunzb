@@ -30,6 +30,7 @@ from dtgame.rice import RiceTracker
 from dtgame.stardew import StardewGame, StardewPlayer
 from dtgame.sts2 import STS2Game, STS2Player
 from gift_banner import GiftBanner
+from birthday import BirthdayNotifier
 from live_rice import RiceCounter, ai_context as rice_ai_context, validate_settings as validate_rice_settings
 from live_broadcast import Broadcast
 from live_marquee import validate_settings as validate_marquee_settings
@@ -138,6 +139,7 @@ class App:
         self.fatfish = FatfishSession(self, config.BASE_DIR)
         self.gift_banner = GiftBanner()
         self.broadcast = Broadcast(self)
+        self.birthday = BirthdayNotifier(self)
         self.livehime = LivehimeController(self)
         self.status = {}
         logging.getLogger().addHandler(UiLogHandler(self))
@@ -168,6 +170,9 @@ class App:
                 asyncio.ensure_future(ws.send_str(text))
 
     def on_event(self, ev):
+        birthday = getattr(self, "birthday", None)
+        if birthday is not None:
+            birthday.handle(ev)
         self.rice_gift(ev)
         if getattr(self, "wage", None) is not None and self._is_wage():
             try:

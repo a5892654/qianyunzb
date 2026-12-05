@@ -80,6 +80,28 @@ class GiftBannerTests(unittest.TestCase):
         self.trigger(0.0)
         self.assertIsNone(visible_columns(self.render(20.0)))
 
+    def test_birthday_card_flies_across_screen(self):
+        with patch("gift_banner.time.monotonic", return_value=0.0):
+            self.banner.bless("小明")
+        self.assertIsNone(visible_columns(self.render(0.0)))
+        entry = visible_columns(self.render(0.1))
+        hold = visible_columns(self.render(1.5))
+        out = visible_columns(self.render(2.9))
+        self.assertIsNotNone(entry)
+        self.assertIsNotNone(hold)
+        self.assertIsNotNone(out)
+        self.assertGreater(entry[0], hold[0])
+        self.assertLess(out[1], hold[1])
+
+    def test_supporter_birthday_jumps_banner_queue(self):
+        self.trigger(0.0)
+        with patch("gift_banner.time.monotonic", return_value=0.0):
+            self.banner.bless("普通观众")
+            self.banner.bless("送礼大哥", priority=True)
+        self.assertEqual([item["name"] for item in self.banner._queue],
+                         ["送礼大哥", "小明", "普通观众"])
+        self.assertTrue(self.banner._queue[0]["priority"])
+
     def test_invalid_gift_fields_are_safe(self):
         self.trigger(0.0, name="", gift="", num=True)
         item = self.banner._queue[0]
@@ -156,6 +178,18 @@ class GiftBannerPipelineTests(unittest.IsolatedAsyncioTestCase):
         key, pending = self.pipe.merging.popitem()
         self.pipe._flush_merge(key, pending)
         self.assertEqual(self.banner._queue[0]["name"], "测试观众")
+
+    def test_birthday_reply_priority_and_cooldown_bypass(self):
+        birthday = {"type": "danmaku", "uid": 5, "raw_name": "小明", "name": "小明",
+                    "text": "今天是我生日", "_birthday": True, "_priority": 0}
+        self.pipe._enqueue(dict(birthday))
+        self.assertEqual(self.pipe.jobs[-1]["prio"], 0)
+        self.cfg["events"]["danmaku"]["cooldown_user"] = 8
+        plain = {"type": "danmaku", "uid": 6, "raw_name": "小红", "name": "小红", "text": "这关好难"}
+        self.assertIsNone(self.pipe._reject(plain))
+        self.assertEqual(self.pipe._reject(dict(plain)), "冷却中")
+        self.assertIsNone(self.pipe._reject({"type": "danmaku", "uid": 6, "raw_name": "小红",
+                                             "name": "小红", "text": "今天是我生日", "_birthday": True}))
 
 
 if __name__ == "__main__":

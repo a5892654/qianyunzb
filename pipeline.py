@@ -161,7 +161,7 @@ class Pipeline:
         cd = float(ec.get("cooldown_user", 0) or 0)
         if t == "guard":
             cd = 30
-        if cd > 0 and not ev.get("test"):
+        if cd > 0 and not ev.get("test") and not ev.get("_birthday"):
             key = (t, ev.get("uid") or ev.get("raw_name"), ev.get("level"))
             now = time.time()
             if now - self.last_seen.get(key, 0) < cd:
@@ -334,7 +334,7 @@ class Pipeline:
             # 否则回复会排在几句过时的游戏台词后面。
             self._drop_pending(GAME_TYPES)
         job = {"id": next(_seq), "type": ev["type"], "ev": ev, "text": text, "ts": time.time(),
-               "prio": PRIORITY.get(ev["type"], 3)}
+               "prio": ev.get("_priority", PRIORITY.get(ev["type"], 3))}
         self.jobs.append(job)
         if ev["type"] not in ("narration", "reaction", "interaction"):
             self.pending_replies.add(job["id"])
