@@ -23,7 +23,7 @@ import uuid
 import cv2
 import numpy as np
 
-from procutil import bind_to_app, kill_tree
+from procutil import bind_to_app, kill_tree, start_unelevated
 
 log = logging.getLogger(__name__)
 
@@ -31,8 +31,9 @@ _EDGE_CANDIDATES = ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")
 _MAX_EDGE_MS = 40000
 _BLANK_GRACE_S = 8.0
 _FRAME_INTERVAL_S = 1 / 30
-# 管理员权限的服务进程直接用沙箱启动 Edge 会秒退，逐级降级再试。
-_LAUNCH_MODES = ("direct", "no-sandbox")
+# 管理员服务继承的令牌起不了 Edge 的 DevTools，优先降权到桌面用户再试，
+# 最后才退回沙箱/无沙箱的老路径。
+_LAUNCH_MODES = ("detour", "direct", "no-sandbox")
 
 
 def _free_port() -> int:
@@ -208,11 +209,11 @@ class Live2DOverlay:
                 if proc is None:
                     continue
                 try:
-                    ws_url = await self._wait_target(self._port, proc, 40.0 if index == 0 else 12.0)
+                    ws_url = await self._wait_target(self._port, proc, 15.0 if mode in ("detour", "direct") else 10.0)
                     if not ws_url:
                         continue
-                    if mode != _LAUNCH_MODES[0]:
-                        log.warning("Live2D 无头 Edge 需以 %s 方式启动", mode)
+                    if index > 0:
+                        log.info("Live2D 无头 Edge 已用 %s 方式启动", mode)
                     await self._capture_frames(ws_url)
                     return
                 finally:
@@ -243,8 +244,14 @@ class Live2DOverlay:
         if mode == "no-sandbox":
             args.append("--no-sandbox")
         args.append("about:blank")
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if mode == "detour":
+            proc, how = start_unelevated(args)
+            log.info("Live2D 无头 Edge 启动方式：%s", how)
+            if "降权失败" in how:
+                log.warning("Live2D 无头 Edge 降权启动失败，改用普通启动：%s", how)
+        else:
+            proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self._proc = proc
         try:
             bind_to_app(proc.pid)
