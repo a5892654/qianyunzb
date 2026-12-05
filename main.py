@@ -44,7 +44,8 @@ from netease import CAPTCHA_ID, DEVICE_APP_ID
 from tts import GsvEngine, Player
 from wage import WageEngine, WagePlayer, preview_jpeg as wage_preview_jpeg, validate_settings as validate_wage_settings
 from wage_audio import WageSfx, SOUNDS as WAGE_SOUNDS
-from climb import Climb, TITLE as CLIMB_TITLE, validate_settings as validate_climb_settings
+from climb import (BONUS_EVENTS, Climb, FOLLOW_EFFECTS, GIFTS, GUARD_EFFECTS,
+                   TITLE as CLIMB_TITLE, validate_settings as validate_climb_settings)
 from climb_web import bind_climb, climb_narrating, run_climb
 from live_climb import ClimbScene
 from fatfish_web import FatfishSession, TITLE as FATFISH_TITLE, bind_fatfish, run_fatfish
@@ -66,6 +67,25 @@ COVER_UPLOAD_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "we
 _COVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 
 _PHONE_RE = re.compile(r"\d{6,11}")
+
+_CLIMB_GIFT_HINTS = {
+    "boat": "大下坠时提前在空中接住",
+    "step": "下一跳多一块更宽耐用的落脚板",
+    "school": "鱼群护航 5 跳并给额外修正",
+    "rocket": "立即点火向上推过几层",
+    "magnet": "接下来 3 跳防滑，失手自动抓边",
+    "feather": "摔落后拉回最高岩沿",
+    "oil": "下次起跳蓄力漏力",
+    "squall": "下次起跳被逆风推歪",
+    "ink": "下次出杆墨团遮眼并推偏落点",
+    "torpedo": "立即飞向打捞盆，命中把人掀飞",
+}
+_CLIMB_GIFT_TOPIC = re.compile(
+    r"礼物|道具|效果|绑定|对应|送什么|送啥|送哪个|送哪种|上舰|上船|舰长|提督|总督|打捞|踏板|"
+    r"鱼群|火箭|磁力|羽毛|打滑|逆风|墨团|鱼雷|心动卡|牛哇|薯条|打call|贴贴|千纸鹤|"
+    r"流星雨|灯牌|小花花|饭团|关注|氮气|加速|应援|飞升", re.I)
+_CLIMB_GIFT_ASK = re.compile(
+    r"什么|啥|干[嘛吗]|作用|怎么|哪(个|些|种)|多少|吗|能|会|是不是|介绍|说下|说说|？|\?", re.I)
 
 
 def _cover_path(name):
@@ -666,10 +686,31 @@ class App:
                            "x": settings.get("overlay_x"), "y": settings.get("overlay_y")},
                 "error": getattr(self.broadcast.capture, "rice_error", "")}
 
+    def climb_gift_context(self):
+        settings = self.cfg.get("climb", {})
+        rows = []
+        for kind, effect in GIFTS.items():
+            gift = str(settings.get(kind + "_gift", "")).strip()
+            rows.append(f"{gift or '暂未绑定'} → {effect}（{_CLIMB_GIFT_HINTS[kind]}）")
+        rows.append("任意其他付费礼物 → " + BONUS_EVENTS["gift_support"] + "（缩短等待，并给后续起跳多一次修正）")
+        rows.append("新关注（免费）→ " + FOLLOW_EFFECTS["nitro"] + "（约 3 秒加速上升）")
+        rows.append("开通舰长 / 提督 / 总督 → " + GUARD_EFFECTS["ascension"] + "（打捞盆变战机，约 9 秒直冲山顶）")
+        rows.append("UFO 牵引是随机事件，不需要礼物")
+        return ("【攀爬模式的礼物与道具对应表，按当前实际绑定】\n" + "\n".join(rows)
+                + "\n只有观众问到礼物、道具或效果时，才按这张表回答；没绑定的礼物说暂未开放。"
+                  "不要编造表外的礼物、价格或效果。")
+
     def live_context(self, question=""):
-        if not rice_question(question):
-            return ""
-        return rice_ai_context(self.cfg.get("rice_counter", {}), self.rice_state())
+        parts = []
+        if rice_question(question):
+            parts.append(rice_ai_context(self.cfg.get("rice_counter", {}), self.rice_state()))
+        q = str(question or "")
+        if self._is_climb() and _CLIMB_GIFT_ASK.search(q):
+            settings = self.cfg.get("climb", {})
+            bound = [str(settings.get(kind + "_gift", "")).strip().lower() for kind in GIFTS]
+            if _CLIMB_GIFT_TOPIC.search(q) or any(name and name in q.lower() for name in bound):
+                parts.append(self.climb_gift_context())
+        return "\n\n".join(parts)
 
     def rice_awarded(self):
         self.push("rice", self.rice_state())

@@ -1237,9 +1237,9 @@ class ClimbScene:
             ("强力", ICE, POWER_GIFTS),
             ("捣乱", CORAL, SABOTAGE_GIFTS),
             ("关注", GOLD, FOLLOW_EFFECTS),
-            ("大航海", GOLD, GUARD_EFFECTS),
+            ("", GOLD, GUARD_EFFECTS),
         )
-        names = {**state["gifts"], "nitro": "新关注", "ascension": "上舰"}
+        names = {**state["gifts"], "nitro": "新关注", "ascension": "大航海"}
         effects = state["effects"]
         right = 1247
         effect_width = round(max(_font(14).getlength(effect)
@@ -1248,8 +1248,9 @@ class ClimbScene:
         icon_x = effect_x - effect_width - ICON_SIZE - 5
         y = top
         for title, color, gifts in groups:
-            _text(draw, (icon_x, y), title, 12, color)
-            y += 16
+            if title:
+                _text(draw, (icon_x, y), title, 12, color)
+                y += 16
             for kind, effect in gifts.items():
                 name = names[kind]
                 if kind == "nitro":
@@ -1257,11 +1258,6 @@ class ClimbScene:
                                  outline=GOLD, width=2)
                     _text(draw, (icon_x + ICON_SIZE // 2, y + 1 + ICON_SIZE // 2),
                           "+", 11, GOLD, "mm")
-                elif kind == "ascension":
-                    x = icon_x + ICON_SIZE / 2
-                    draw.polygon([(x, y + 1), (x + 3, y + 8), (x + 8, y + 10), (x + 3, y + 12),
-                                  (x, y + 18), (x - 3, y + 12), (x - 8, y + 10), (x - 3, y + 8)],
-                                 fill=GOLD)
                 else:
                     icon = self.gift_icons.get(name) if name else None
                     if icon is not None:
@@ -1284,8 +1280,6 @@ class ClimbScene:
                     status, status_color = f"加速 {math.ceil(state['nitro'])}s", GOLD
                 elif kind == "nitro":
                     status, status_color = "免费", SOFT
-                elif kind == "ascension":
-                    status, status_color = "上舰", GOLD
                 elif kind == "rocket" and state["rocket"]:
                     status, status_color = "喷发中", ICE
                 elif kind == "magnet" and kind in effects:

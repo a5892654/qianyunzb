@@ -824,6 +824,29 @@ class ClimbTests(unittest.TestCase):
         self.assertGreater(self.game.snapshot()["record"], 0)
 
 
+class GiftContextTests(unittest.TestCase):
+    @staticmethod
+    def app(settings, climb=True):
+        fake = SimpleNamespace(cfg={"climb": settings, "rice_counter": {}})
+        fake._is_climb = lambda: climb
+        fake.climb_gift_context = main.App.climb_gift_context.__get__(fake, SimpleNamespace)
+        return fake
+
+    def test_gift_question_uses_current_bindings(self):
+        text = main.App.live_context(self.app({**DEFAULTS, "boat_gift": "测试礼物"}), "测试礼物有什么用")
+        self.assertIn("测试礼物 → 打捞艇", text)
+        self.assertIn("暂未绑定", text)
+        self.assertNotIn("心动卡", text)
+
+    def test_gift_table_needs_climb_and_a_question(self):
+        settings = {**DEFAULTS, "torpedo_gift": "测试鱼雷"}
+        other = main.App.live_context(self.app(settings, climb=False), "测试鱼雷是干嘛的")
+        idle = main.App.live_context(self.app(settings), "今天风好大")
+        asked = main.App.live_context(self.app(settings), "测试鱼雷是干嘛的")
+        self.assertEqual((other, idle), ("", ""))
+        self.assertIn("测试鱼雷 → 鱼雷", asked)
+
+
 class RoutesTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         brain_patch = patch("climb_voice.Brain")
