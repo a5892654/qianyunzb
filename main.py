@@ -367,23 +367,6 @@ class App:
             return "杀戮尖塔 2"
         return "恶魔之塔 Zero"
 
-    async def sync_room_title(self, game=""):
-        """开播时按游戏改直播间标题；失败只写日志，不影响直播。"""
-        titles = self.cfg["broadcast"].get("game_titles") or {}
-        title = str(titles.get(game or self._active_game()) or "").strip()
-        if not title:
-            return {"ok": True, "skipped": True}
-        try:
-            result = await self.broadcast.update_title(title)
-        except Exception as error:
-            result = {"ok": False, "error": str(error)}
-        if result.get("ok"):
-            self.push("log", {"level": "info", "msg": f"直播间标题已改为：{title}"})
-        else:
-            self.push("log", {"level": "warn",
-                              "msg": f"直播间标题未能改为「{title}」：{result.get('error') or '未知原因'}"})
-        return result
-
     async def sync_plan_cover(self, name):
         """按播放计划换本场直播间封面；失败只写日志，不影响直播。"""
         path = _cover_path(name)
@@ -1605,9 +1588,6 @@ def build_web(app: App):
             config.save(app.cfg)
             asyncio.create_task(app.connect())
             app.schedule.arm_local_timer()
-            sync_title = getattr(app, "sync_room_title", None)
-            if callable(sync_title):
-                await sync_title()
             notify = getattr(app, "notify_live_started", None)
             if callable(notify):
                 notify()

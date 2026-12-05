@@ -110,10 +110,12 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
 .modal{position:fixed;inset:0;z-index:80;display:none;align-items:flex-start;justify-content:center;padding:6vh 16px;background:rgba(5,7,12,.68);overflow:auto}
 .modal.on{display:flex}
 .modal-card{width:min(780px,100%);background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 18px;box-shadow:0 24px 70px #000a}
-.plan-row{display:grid;grid-template-columns:1fr 1fr 1.15fr auto;gap:10px;align-items:end;padding:10px 0;border-bottom:1px dashed var(--line)}
+.plan-row{display:grid;grid-template-columns:auto 1fr 1fr 1.15fr auto;gap:10px;align-items:end;padding:10px 0;border-bottom:1px dashed var(--line)}
 .plan-row:last-of-type{border-bottom:0}
+.plan-row.off{opacity:.55}
 .plan-row .btn{margin-bottom:1px}
 .plan-row .plan-music{grid-column:1/-1}
+.plan-row .plan-title{grid-column:1/-1}
 .plan-row .plan-cover{grid-column:1/-1}
 .plan-cover-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:6px}
 .plan-cover-thumb{width:96px;height:54px;object-fit:cover;border-radius:6px;border:1px solid var(--line);background:#000}
@@ -280,7 +282,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
       <button class="btn" id="broadcastDtStop" style="margin-top:18px">暂停代打</button>
       <span class="hint" id="broadcastDtState" style="margin-top:18px">代打未启动</span>
     </div>
-    <div class="hint" id="broadcastTitleHint">分区和封面请在直播姬里改；直播间标题会在开播时按当前播放类型自动修改。</div>
+    <div class="hint" id="broadcastTitleHint">分区、标题和封面请在直播姬里改；千音不会自动修改直播间标题。</div>
     <div class="row" id="broadcastWindowRow"><label class="f">要直播的游戏窗口<select id="broadcastWindow"><option value="">请先启动游戏，再刷新窗口</option></select></label><button class="btn" id="broadcastLaunchGame" style="margin-top:18px">启动游戏</button><button class="btn" id="broadcastRefreshSources" style="margin-top:18px">刷新窗口</button></div>
     <div class="hint" id="broadcastProgramHint" style="display:none">上班摸鱼不需要游戏窗口：预览时由千音直接渲染工资条、WageSlave 代码窗口和工位画面，再叠加 Live2D 皮套。分区请在直播姬里选「虚拟主播 / 虚拟日常」。</div>
     <div class="row" id="broadcastClimbRow" style="display:none"><a class="btn" href="/climb" target="_blank" rel="noopener">打开攀爬画面</a><button class="btn" id="broadcastClimbReset">从头开爬</button><span class="hint">出画后自动攀爬，也可在页面里模拟观众互动；「从头开爬」会清空当前进度、从旧船坞重新开始第一局。</span></div>
@@ -1151,7 +1153,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
       <span class="hint" id="planLivehimeState" style="margin-top:18px" role="status"></span>
     </div>
     <div class="hint" id="planLivehimeHint" style="display:none">先在直播姬「设置 → 快捷键」给「开始/停止直播」绑定一个键（例如 F9）填到左边；版本不支持快捷键时，可清空快捷键并用「校准开始按钮」，3 秒内把鼠标移到直播姬的「开始直播」按钮上。直播姬需登录同一主播账号，场景已添加「千音源画面」窗口采集，画布 1920×1080，音频选系统声音。直播姬程序要求管理员权限，千音也要用管理员身份启动，否则 Windows 会拦截模拟的快捷键。</div>
-    <div class="hint" id="planHint">启用前请确认已登录主播账号。本工具模式会沿用直播姬里的分区和封面，并按这一段选择的游戏自动修改直播间标题，自动选中当前游戏窗口和默认声音设备；直播姬模式会先拉起游戏、代打和千音源画面，再发送开/停快捷键。只想按点停播、不需要自动开播时，请用下方「每日定时直播」的单段计划。</div>
+    <div class="hint" id="planHint">启用前请确认已登录主播账号。每一段可以单独勾选「启用」，停用的时段不会自动开播或停播。本工具模式会沿用直播姬里的分区，按这一段切换标题、歌单和封面（留空沿用当前设置），自动选中当前游戏窗口和默认声音设备；直播姬模式会先拉起游戏、代打和千音源画面，再发送开/停快捷键。只想按点停播、不需要自动开播时，请用下方「每日定时直播」的单段计划。</div>
     <div class="hint" id="planResult" role="status" style="margin-top:8px;color:var(--red)"></div>
     <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="planCancel">取消</button><button class="btn p" id="planSave">保存播放计划</button></div>
   </div>
@@ -2797,8 +2799,8 @@ async function saveSchedule(disable = false) {
   const confirmText = mode === 'stop_only'
     ? `允许每天 ${stop} 自动结束已登录主播账号的B站直播间？适用于直播姬 / OBS 开播，不会自动开播。`
     : mode === 'livehime'
-      ? `允许每天 ${start} 自动拉起游戏、代打和千音源画面，并用直播姬的开始/停止快捷键开播、${stop} 停播？直播姬会使用它自己记住的分区，千音会按游戏自动修改直播间标题。`
-      : `允许每天 ${start} 自动公开开播、${stop} 自动停播？将使用已预览的窗口与声音，沿用直播姬里的分区和封面，并按游戏自动修改直播间标题，不再弹出开播确认。`;
+      ? `允许每天 ${start} 自动拉起游戏、代打和千音源画面，并用直播姬的开始/停止快捷键开播、${stop} 停播？直播姬会使用它自己记住的分区和标题。`
+      : `允许每天 ${start} 自动公开开播、${stop} 自动停播？将使用已预览的窗口与声音，沿用直播姬里的分区、标题和封面，不再弹出开播确认。`;
   if (enabled && !confirm(confirmText)) return;
   scheduleBusy = true; $('#scheduleSave').disabled = $('#scheduleDisable').disabled = true;
   try {
@@ -2829,7 +2831,8 @@ function renderPlanSummary(r) {
     $('#planSummary').textContent = '未设置。可以安排每天几点开播、几点结束、播哪段内容。';
   } else {
     const parts = plans.map(p => `${p.start}–${p.stop} ${PLAN_GAMES[p.game] || p.game}`
-      + (p.playlist ? `（歌单 ${p.playlist_name || p.playlist}）` : '')).join('；');
+      + (p.playlist ? `（歌单 ${p.playlist_name || p.playlist}）` : '')
+      + (p.enabled === false ? '（停用）' : '')).join('；');
     let text = `${active ? (r.enabled ? '生效中' : '已暂停') : '未启用'} · 每天 ${parts}`;
     if (active && r.enabled) {
       if (r.next_start) text += ` · 下次开播 ${r.next_start}`;
@@ -2860,10 +2863,12 @@ function planRow(plan = {}) {
   const row = document.createElement('div');
   row.className = 'plan-row';
   row.dataset.id = plan.id || `plan-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  row.innerHTML = '<label class="f">开始时间<input type="time" class="plan-start" step="60"></label>'
+  row.innerHTML = '<label class="c plan-enabled"><input type="checkbox" class="plan-enabled-input">启用</label>'
+    + '<label class="f">开始时间<input type="time" class="plan-start" step="60"></label>'
     + '<label class="f">结束时间<input type="time" class="plan-stop" step="60"></label>'
     + '<label class="f">播放类型<select class="plan-game"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼</option><option value="climb">大肥鱼爬出海</option></select></label>'
     + '<button class="btn r sm plan-del" type="button">删除</button>'
+    + '<label class="f plan-title">本次直播标题（留空=沿用直播间当前标题）<input class="plan-title-input" maxlength="60" placeholder="例如：大肥鱼爬出海｜今晚冲顶" autocomplete="off"></label>'
     + '<label class="f plan-music">开播歌单（留空=沿用「点歌」页记住的歌单）<input class="plan-playlist" list="planPlaylistOptions" placeholder="网易云歌单链接或 ID" autocomplete="off"></label>'
     + '<div class="f plan-cover">本次直播封面（留空=沿用直播间当前封面）'
     + '<span class="plan-cover-line"><img class="plan-cover-thumb" alt="计划封面" style="display:none">'
@@ -2872,8 +2877,13 @@ function planRow(plan = {}) {
     + '<button type="button" class="btn sm plan-cover-clear">用默认封面</button>'
     + '<input type="file" class="plan-cover-file" accept="image/png,image/jpeg,image/webp" hidden></span></div>';
   row.querySelector('.plan-start').value = plan.start || '20:00';
+  const enabledBox = row.querySelector('.plan-enabled-input');
+  enabledBox.checked = plan.enabled !== false;
+  row.classList.toggle('off', !enabledBox.checked);
+  enabledBox.onchange = () => row.classList.toggle('off', !enabledBox.checked);
   row.querySelector('.plan-stop').value = plan.stop || '23:00';
   row.querySelector('.plan-game').value = plan.game || 'demontower';
+  row.querySelector('.plan-title-input').value = plan.title || '';
   const music = row.querySelector('.plan-playlist');
   music.value = plan.playlist || '';
   row.dataset.playlistName = plan.playlist_name || '';
@@ -2934,6 +2944,8 @@ function collectPlans() {
     start: row.querySelector('.plan-start').value,
     stop: row.querySelector('.plan-stop').value,
     game: row.querySelector('.plan-game').value,
+    title: row.querySelector('.plan-title-input').value.trim(),
+    enabled: row.querySelector('.plan-enabled-input').checked,
     playlist: row.querySelector('.plan-playlist').value.trim(),
     playlist_name: row.querySelector('.plan-playlist').value.trim() ? (row.dataset.playlistName || '') : '',
     cover: row.dataset.cover || '',

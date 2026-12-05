@@ -102,6 +102,10 @@ class DailyBroadcastSchedule:
         return plans if isinstance(plans, list) else []
 
     @property
+    def active_plans(self) -> list[dict]:
+        return [plan for plan in self.plans if plan.get("enabled", True)]
+
+    @property
     def plans_active(self) -> bool:
         return bool(self.settings.get("plans_enabled")) and bool(self.plans)
 
@@ -110,7 +114,7 @@ class DailyBroadcastSchedule:
             return False
         current = self.clock().strftime("%H:%M")
         if self.plans_active:
-            return any(_in_window(plan["start"], plan["stop"], current) for plan in self.plans)
+            return any(_in_window(plan["start"], plan["stop"], current) for plan in self.active_plans)
         start, stop = self.settings["start_time"], self.settings["stop_time"]
         return _in_window(start, stop, current)
 
@@ -229,6 +233,12 @@ class DailyBroadcastSchedule:
             cover = str(row.get("cover") or "").strip()
             if cover and not _COVER_NAME.fullmatch(cover):
                 raise ValueError("计划封面文件名无效，请重新上传封面")
+            title = str(row.get("title") or "").strip()
+            if len(title) > 60:
+                raise ValueError("播放计划的直播标题最多 60 个字")
+            enabled = row.get("enabled", True)
+            if type(enabled) is not bool:
+                raise ValueError("播放计划的启用状态无效")
             plan_id = str(row.get("id") or "").strip()[:64] or f"plan{index + 1}"
             base, suffix = plan_id, 2
             while plan_id in seen:
@@ -236,9 +246,11 @@ class DailyBroadcastSchedule:
                 suffix += 1
             seen.add(plan_id)
             cleaned.append({"id": plan_id, "start": start, "stop": stop, "game": game,
-                            "playlist": playlist, "playlist_name": playlist_name, "cover": cover})
-        for index, plan in enumerate(cleaned):
-            for other in cleaned[index + 1:]:
+                            "playlist": playlist, "playlist_name": playlist_name, "cover": cover,
+                            "title": title, "enabled": enabled})
+        enabled_plans = [plan for plan in cleaned if plan["enabled"]]
+        for index, plan in enumerate(enabled_plans):
+            for other in enabled_plans[index + 1:]:
                 if any(a0 < b1 and b0 < a1
                        for a0, a1 in _segments(plan["start"], plan["stop"])
                        for b0, b1 in _segments(other["start"], other["stop"])):
@@ -335,10 +347,10 @@ class DailyBroadcastSchedule:
         if settings["enabled"] and plans_active:
             starts = [self._next_occurrence(plan["start"], now,
                                             self.settings.get("last_starts") or {}, plan["id"])
-                      for plan in plans]
+                      for plan in self.active_plans]
             stops = [self._next_occurrence(plan["stop"], now,
                                            self.settings.get("last_stops") or {}, plan["id"])
-                     for plan in plans]
+                     for plan in self.active_plans]
             if starts and settings.get("mode") != "stop_only":
                 upcoming["next_start"] = min(starts).strftime("%Y-%m-%d %H:%M")
             if stops:
@@ -447,7 +459,7 @@ class DailyBroadcastSchedule:
         if self.closing or not self.settings.get("enabled") or self.settings.get("mode") == "stop_only":
             return
         if self.plans_active:
-            starts = [self._next_occurrence(plan["start"], now) for plan in self.plans]
+            starts = [self._next_occurrence(plan["start"], now) for plan in self.active_plans]
         else:
             starts = [self._next_occurrence(self.settings["start_time"], now)]
         for start in starts:
@@ -467,7 +479,7 @@ class DailyBroadcastSchedule:
     def _tick_plan_farewell(self, now):
         stops = dict(self.settings.get("last_stops") or {})
         changed = False
-        for plan in self.plans:
+        for plan in self.active_plans:
             deadline = self._next_occurrence(plan["stop"], now)
             remaining = (deadline - now).total_seconds()
             # 账本按“日期 时刻”记一次具体停播；只记日期会把跨零点或改过时段的计划误判成已停
@@ -492,13 +504,13 @@ class DailyBroadcastSchedule:
         changed = False
         fired = []
         # 先停后开，首尾相接的下一段不会因为上一段的停止标记被拦掉。
-        for plan in self.plans:
+        for plan in self.active_plans:
             if current == plan["stop"] and stops.get(plan["id"]) != f"{today} {plan['stop']}":
                 stops[plan["id"]] = f"{today} {plan['stop']}"
                 changed = True
                 self.abort_start = self.stop_requested = True
                 fired.append(asyncio.create_task(self.execute("stop", plan=plan)))
-        for plan in self.plans:
+        for plan in self.active_plans:
             if current == plan["start"] and starts.get(plan["id"]) != f"{today} {plan['start']}":
                 starts[plan["id"]] = f"{today} {plan['start']}"
                 changed = True
@@ -545,7 +557,7 @@ class DailyBroadcastSchedule:
                                     "ok": bool(result.get("ok")), "message": message}
                 self.app.push("log", {"level": "info" if result.get("ok") else "warn", "msg": message})
                 if action == "start" and result.get("ok"):
-                    await self._sync_room_title(plan)
+                    await self._sync_plan_title(plan)
                     await self._sync_room_cover(plan)
                     self._notify_music_started(plan.get("playlist", "") if plan else "")
                 elif action == "start":
@@ -1037,13 +1049,20 @@ class DailyBroadcastSchedule:
         except Exception:
             self.auto_message = "暂时无法读取直播状态，将自动重试；请检查主播登录与网络"
 
-    async def _sync_room_title(self, plan=None):
-        sync = getattr(self.app, "sync_room_title", None)
-        if callable(sync):
-            try:
-                await sync(plan.get("game", "") if plan else "")
-            except Exception:
-                pass
+    async def _sync_plan_title(self, plan=None):
+        """计划里填了标题才改；留空沿用直播间当前标题。"""
+        title = str((plan or {}).get("title") or "").strip()
+        if not title:
+            return
+        try:
+            result = await self.app.broadcast.update_title(title)
+        except Exception as error:
+            result = {"ok": False, "error": str(error)}
+        if result.get("ok"):
+            self.app.push("log", {"level": "info", "msg": f"直播间标题已按播放计划改为：{title}"})
+        else:
+            self.app.push("log", {"level": "warn",
+                                  "msg": f"直播间标题未能改为「{title}」：{result.get('error') or '未知原因'}；继续直播"})
 
     async def _sync_room_cover(self, plan=None):
         """计划里选了封面才改；留空沿用直播间当前封面。"""

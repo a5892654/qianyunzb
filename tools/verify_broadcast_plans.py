@@ -51,6 +51,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         br.stop_preview = AsyncMock(return_value={"ok": True})
         br.selection = Mock(return_value=(1111, 2222))
         br.start = AsyncMock(return_value={"ok": True, "room_id": 42})
+        br.update_title = AsyncMock(return_value={"ok": True})
 
         async def stop_now():
             br.running = False
@@ -65,7 +66,7 @@ class Harness(unittest.IsolatedAsyncioTestCase):
         app = types.SimpleNamespace(
             broadcast=br, livehime=lh, connect=AsyncMock(),
             pipe=Mock(say_job_id=Mock(return_value=1), spoken_done=Mock(return_value=True)),
-            pushes=[], notify_live_started=Mock(), sync_room_title=AsyncMock(),
+            pushes=[], notify_live_started=Mock(),
             sync_plan_cover=AsyncMock(),
             ensure_game_and_dt=AsyncMock(return_value={"ok": True, "launched": False}),
             dt=types.SimpleNamespace(running=False), stop_dt=AsyncMock(),
@@ -142,6 +143,27 @@ class ValidationTests(Harness):
                 DailyBroadcastSchedule._clean_plans([
                     {"start": "20:00", "stop": "23:00", "game": "demontower", "cover": bad}])
 
+    def test_clean_plans_keeps_plan_title_only_when_set(self):
+        plans = DailyBroadcastSchedule._clean_plans([
+            {"start": "20:00", "stop": "23:00", "game": "climb", "title": "  大肥鱼爬出海｜今晚冲顶  "},
+            {"start": "23:00", "stop": "01:00", "game": "stardew"}])
+        self.assertEqual(plans[0]["title"], "大肥鱼爬出海｜今晚冲顶")
+        self.assertEqual(plans[1]["title"], "")
+        with self.assertRaises(ValueError) as ctx:
+            DailyBroadcastSchedule._clean_plans([
+                {"start": "20:00", "stop": "23:00", "game": "climb", "title": "x" * 61}])
+        self.assertIn("60", str(ctx.exception))
+
+    def test_clean_plans_keeps_enabled_flag(self):
+        plans = DailyBroadcastSchedule._clean_plans([
+            {"start": "20:00", "stop": "23:00", "game": "demontower"},
+            {"start": "23:00", "stop": "01:00", "game": "stardew", "enabled": False}])
+        self.assertEqual([plan["enabled"] for plan in plans], [True, False])
+        with self.assertRaises(ValueError) as ctx:
+            DailyBroadcastSchedule._clean_plans([
+                {"start": "20:00", "stop": "23:00", "game": "demontower", "enabled": "no"}])
+        self.assertIn("启用状态", str(ctx.exception))
+
     async def test_save_plans_requires_login_and_plans(self):
         scheduler, app, _ = self.make()
         cases = [
@@ -203,7 +225,6 @@ class SchedulingTests(Harness):
         app.sync_plan_cover.assert_not_awaited()
         self.assertEqual(scheduler.active_plan_id, "night")
         self.assertEqual(app.cfg["game"]["active"], "demontower")
-        app.sync_room_title.assert_awaited_once_with("demontower")
         app.notify_live_started.assert_called_once_with("")
 
         app.broadcast.running = True
@@ -225,6 +246,34 @@ class SchedulingTests(Harness):
         app.sync_plan_cover.reset_mock()
         await self.fire(scheduler, now, "2026-10-01 21:00")
         app.sync_plan_cover.assert_not_awaited()
+
+    async def test_disabled_plan_neither_starts_nor_stops(self):
+        plans = [{"id": "off", "start": "20:00", "stop": "21:00", "game": "demontower", "enabled": False},
+                 {"id": "on", "start": "21:00", "stop": "22:00", "game": "demontower"}]
+        scheduler, app, now = self.make(plans=plans)
+        app.broadcast.sources.return_value = sources((3333, "DemonTower"))
+        await self.fire(scheduler, now, "2026-10-01 20:00")
+        app.broadcast.start.assert_not_awaited()
+        self.assertNotIn("off", scheduler.settings["last_starts"])
+
+        await self.fire(scheduler, now, "2026-10-01 21:00")
+        app.broadcast.start.assert_awaited_once()
+        self.assertEqual(scheduler.settings["last_starts"]["on"], "2026-10-01 21:00")
+        self.assertNotIn("off", scheduler.settings["last_stops"])
+
+    async def test_plan_start_applies_plan_title_only_when_set(self):
+        plans = [{"id": "with", "start": "20:00", "stop": "21:00", "game": "climb",
+                  "title": "大肥鱼爬出海｜今晚冲顶"},
+                 {"id": "plain", "start": "21:00", "stop": "22:00", "game": "climb"}]
+        scheduler, app, now = self.make(plans=plans)
+        app.broadcast.sources.return_value = sources((3333, "DemonTower"))
+        await self.fire(scheduler, now, "2026-10-01 20:00")
+        app.broadcast.update_title.assert_awaited_once_with("大肥鱼爬出海｜今晚冲顶")
+
+        app.broadcast.running = False
+        app.broadcast.update_title.reset_mock()
+        await self.fire(scheduler, now, "2026-10-01 21:00")
+        app.broadcast.update_title.assert_not_awaited()
 
     async def test_plan_start_triggers_plan_playlist(self):
         plans = [{"id": "night", "start": "20:00", "stop": "23:00", "game": "demontower",

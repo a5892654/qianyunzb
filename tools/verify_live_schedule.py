@@ -69,6 +69,7 @@ def make(iso="2026-10-01 07:00", **st):
     br.sources, br.preview = AsyncMock(return_value=src()), AsyncMock(return_value={"ok": True})
     br.stop_preview = AsyncMock(return_value={"ok": True})
     br.start, br.stop = AsyncMock(return_value={"ok": True, "room_id": 42}), AsyncMock(return_value={"ok": True})
+    br.update_title = AsyncMock(return_value={"ok": True})
     br.start_source = AsyncMock(return_value={"ok": True})
     br.stop_source = AsyncMock(return_value={"ok": True})
     br.stop_external = AsyncMock(return_value={"ok": True, "stopped": True, "room_id": 42})
