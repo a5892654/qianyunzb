@@ -12,13 +12,13 @@ import json
 import logging
 import os
 import shutil
-import socket
 import subprocess
 import struct
 import tempfile
 import threading
 import time
 import uuid
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -36,10 +36,15 @@ _FRAME_INTERVAL_S = 1 / 30
 _LAUNCH_MODES = ("detour", "direct", "no-sandbox")
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _devtools_endpoint(profile: Path) -> tuple[int, str] | None:
+    try:
+        port, browser = (profile / "DevToolsActivePort").read_text(encoding="ascii").splitlines()[:2]
+        port = int(port)
+    except (OSError, ValueError):
+        return None
+    if 1 <= port <= 65535 and browser.startswith("/devtools/browser/"):
+        return port, f"ws://127.0.0.1:{port}{browser}"
+    return None
 
 
 class OverlayError(RuntimeError):
@@ -194,6 +199,7 @@ class Live2DOverlay:
         self._ready.set()
 
     async def _serve(self, edge: str) -> None:
+        import aiohttp
         from aiohttp import web
         bridge = web.Application()
         path = "/frames/" + uuid.uuid4().hex
@@ -204,37 +210,48 @@ class Live2DOverlay:
         await site.start()
         self._bridge_url = f"ws://127.0.0.1:{site._server.sockets[0].getsockname()[1]}{path}"
         try:
-            for index, mode in enumerate(_LAUNCH_MODES):
-                proc, profile = await self._launch(edge, mode)
-                if proc is None:
-                    continue
-                try:
-                    ws_url = await self._wait_target(self._port, proc, 15.0 if mode in ("detour", "direct") else 10.0)
-                    if not ws_url:
-                        continue
-                    if index > 0:
-                        log.info("Live2D 无头 Edge 已用 %s 方式启动", mode)
-                    await self._capture_frames(ws_url)
-                    return
-                finally:
-                    if proc.poll() is None:
+            async with aiohttp.ClientSession() as session:
+                for mode in _LAUNCH_MODES:
+                    if self._stop.is_set():
+                        return
+                    profile = Path(tempfile.mkdtemp(prefix=f"qianyin-l2d-{os.getpid()}-"))
+                    proc = None
+                    try:
                         try:
-                            kill_tree(proc.pid)
-                            proc.wait(timeout=5)
-                        except Exception:
+                            proc = self._launch(edge, mode, profile)
+                        except OSError as exc:
+                            log.warning("Live2D 无头 Edge 启动失败（%s）：%s", mode, exc)
+                            continue
+                        ws_url = await self._wait_target(session, profile, proc,
+                                                         10.0 if mode == "no-sandbox" else 15.0)
+                        if not ws_url:
+                            continue
+                        if mode != _LAUNCH_MODES[0]:
+                            log.info("Live2D 无头 Edge 已用 %s 方式启动", mode)
+                        await self._capture_frames(ws_url)
+                        return
+                    finally:
+                        await self._close_browser(session, profile)
+                        if proc is not None and proc.poll() is None:
                             try:
-                                proc.kill()
-                            except OSError:
-                                pass
-                    shutil.rmtree(profile, ignore_errors=True)
+                                proc.wait(timeout=1)
+                            except subprocess.TimeoutExpired:
+                                try:
+                                    kill_tree(proc.pid)
+                                except OSError:
+                                    proc.kill()
+                        # Windows 可能在 DevTools 断开后短暂保留配置文件句柄。
+                        for _ in range(10):
+                            shutil.rmtree(profile, ignore_errors=True)
+                            if not profile.exists():
+                                break
+                            await asyncio.sleep(0.1)
             raise OverlayError("Live2D 渲染窗口没有响应")
         finally:
             await runner.cleanup()
 
-    async def _launch(self, edge: str, mode: str):
-        port = _free_port()
-        profile = tempfile.mkdtemp(prefix=f"qianyin-l2d-{os.getpid()}-")
-        args = [edge, "--headless=new", f"--remote-debugging-port={port}",
+    def _launch(self, edge: str, mode: str, profile: Path):
+        args = [edge, "--headless=new", "--remote-debugging-port=0",
                 f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                 "--use-angle=default", "--enable-gpu", "--disable-gpu-vsync",
                 "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
@@ -257,16 +274,7 @@ class Live2DOverlay:
             bind_to_app(proc.pid)
         except Exception:
             pass
-        # 砂箱在提权进程下起不来时 Edge 会立刻退出，先看它能不能挺过启动瞬间。
-        for _ in range(10):
-            if proc.poll() is not None:
-                break
-            await asyncio.sleep(0.1)
-        if proc.poll() is None:
-            self._port = port
-            return proc, profile
-        shutil.rmtree(profile, ignore_errors=True)
-        return None, ""
+        return proc
 
     def _accept_frame(self, image, started):
         if not np.any(image[..., 3] > 8):
@@ -326,24 +334,43 @@ class Live2DOverlay:
             await ws.close()
         return ws
 
-    async def _wait_target(self, port: int, proc: subprocess.Popen,
-                           timeout: float = _MAX_EDGE_MS / 1000) -> str | None:
+    async def _wait_target(self, session, profile: Path, proc, timeout: float) -> str | None:
         import aiohttp
 
         deadline = time.monotonic() + timeout
-        async with aiohttp.ClientSession() as session:
-            while time.monotonic() < deadline and not self._stop.is_set():
-                if proc.poll() is not None:
-                    return None
+        while time.monotonic() < deadline and not self._stop.is_set():
+            endpoint = _devtools_endpoint(profile)
+            if endpoint is not None:
+                port, _ = endpoint
                 try:
-                    async with session.get(f"http://127.0.0.1:{port}/json", timeout=2) as resp:
+                    async with session.get(f"http://127.0.0.1:{port}/json/list", timeout=2) as resp:
                         for target in await resp.json():
                             if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
                                 return target["webSocketDebuggerUrl"]
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
                     pass
-                await asyncio.sleep(0.4)
+            elif proc.poll() not in (None, 0):
+                return None
+            # Edge 可能在 DevTools 就绪前把启动交给另一个进程，并以状态 0 退出。
+            await asyncio.sleep(0.1)
         return None
+
+    async def _close_browser(self, session, profile: Path) -> None:
+        import aiohttp
+
+        endpoint = _devtools_endpoint(profile)
+        if endpoint is None:
+            return
+        _, url = endpoint
+        # 启动器可能已经退出，直接关闭写入此配置目录的实际浏览器。
+        try:
+            async with asyncio.timeout(2):
+                async with session.ws_connect(url) as ws:
+                    await ws.send_json({"id": 1, "method": "Browser.close"})
+                    async for _ in ws:
+                        pass
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            pass
 
     async def _capture_frames(self, ws_url: str) -> None:
         import aiohttp

@@ -178,6 +178,18 @@ class SourceWindowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["ok"])
         b.preview.assert_not_awaited()
 
+    async def test_start_rejected_if_requested_avatar_failed_to_render(self):
+        for was_previewing in (False, True):
+            with self.subTest(was_previewing=was_previewing):
+                b, app = make_app(previewing=was_previewing)
+                app.cfg["live2d"]["enabled"] = True
+                b.overlay_error = "皮套渲染失败"
+                result, popen, _ = await self.start(b)
+                self.assertEqual(result, {"ok": False, "error": "皮套渲染失败"})
+                self.assertEqual(b.stop_preview.await_count, 0 if was_previewing else 1)
+                b.capture.start_source_frames.assert_not_called()
+                popen.assert_not_called()
+
     async def test_spawn_failure_undoes_only_its_own_preview(self):
         """起不来窗口时，预览是它自己起的就要收回去；用户本来就在预览则不动。"""
         b, _ = make_app()

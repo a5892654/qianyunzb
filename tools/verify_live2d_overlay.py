@@ -5,6 +5,7 @@ r"""离线验证皮套透明合成、实时布局、预览与推流共用帧；�
 import asyncio
 import sys
 import struct
+import tempfile
 import threading
 import time
 import unittest
@@ -14,6 +15,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import aiohttp
 import cv2
 import numpy as np
 from aiohttp import web
@@ -422,6 +424,32 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BrowserCaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_waits_for_debugger_after_edge_launcher_exits(self):
+        async def targets(_):
+            return web.json_response([
+                {'type': 'page', 'webSocketDebuggerUrl': 'ws://127.0.0.1/devtools/page/fixture'}
+            ])
+
+        app = web.Application()
+        app.router.add_get('/json/list', targets)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, '127.0.0.1', 0)
+        await site.start()
+        port = runner.addresses[0][1]
+        overlay = Live2DOverlay()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                profile = Path(temp)
+                async with aiohttp.ClientSession() as session:
+                    wait = asyncio.create_task(overlay._wait_target(session, profile, Mock(poll=lambda: 0), 2))
+                    await asyncio.sleep(0)
+                    self.assertFalse(wait.done())
+                    (profile / 'DevToolsActivePort').write_text(f'{port}\n/devtools/browser/fixture\n', encoding='ascii')
+                    self.assertEqual(await wait, 'ws://127.0.0.1/devtools/page/fixture')
+        finally:
+            await runner.cleanup()
+
     async def test_raw_frame_timeout_is_reported_instead_of_silent_freeze(self):
         from unittest.mock import AsyncMock
         overlay = Live2DOverlay()

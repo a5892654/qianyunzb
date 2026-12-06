@@ -454,6 +454,11 @@ class Broadcast:
         res = await self.preview(data)
         if not res.get("ok"):
             return res
+        if self.overlay_error:
+            error = self.overlay_error
+            if not was_previewing:
+                await self.stop_preview()
+            return {"ok": False, "error": error}
         if self.source_open:
             return {"ok": True, "already": True, "title": SOURCE_TITLE}
         scale = await asyncio.to_thread(self.capture.pixel_scale) or 1.0
