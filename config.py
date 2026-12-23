@@ -264,6 +264,7 @@ DEFAULTS = {
             "sts2": "大胖鱼开播了，来一起爬塔",
             "wage": "大胖鱼开播了，来陪我上班摸鱼",
             "climb": "大肥鱼爬出海｜弹幕一起攀岩",
+            "concert": "大肥鱼唱歌｜深海音乐厅",
         },
         "livehime": {"path": "", "hotkey": "", "click_x": 0.0, "click_y": 0.0},
         "schedule": {"enabled": False, "mode": "managed", "start_time": "20:00", "stop_time": "23:00",

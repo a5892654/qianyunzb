@@ -356,6 +356,8 @@ async def synth_stream(text, cfg_tts, timeout_first: float = 25.0):
         raise RuntimeError("流式语音未就绪或与所选模型不一致，请在语音设置中切换或启动引擎")
     url = _base(cfg_tts) + "/say"
     body = {"text": text, "language": str(cfg_tts.get("qwen_language", "Chinese"))}
+    if cfg_tts.get("concert_voice"):
+        body["profile"] = "concert"
     # 只约束首块：后续块由服务端生成速度决定，设总超时会长句被掐断。
     to = aiohttp.ClientTimeout(total=None, connect=5, sock_read=timeout_first)
     buf = bytearray()

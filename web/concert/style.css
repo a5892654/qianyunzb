@@ -1,0 +1,44 @@
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#040914;color:#edf8ff;font:15px "Microsoft YaHei UI",sans-serif}
+main{width:min(100vw,calc((100dvh - 100px)*16/9));background:#0d1930}
+#screen{width:100%;aspect-ratio:16/9;position:relative;overflow:hidden;display:grid;place-items:center}
+#screen:fullscreen{background:black}
+#screen:fullscreen canvas{width:min(100vw,177.778vh)}
+canvas{display:block;width:100%}
+iframe{position:absolute;left:-2000px;top:0;width:940px;height:940px;border:0;pointer-events:none}
+.clean main{width:min(100vw,177.778dvh)}
+.clean #controls,.clean #message{display:none}
+#load{position:absolute;color:#95f2ff}
+#controls{padding:11px 2% 16px;height:100px}
+#timeline,.row,label.volume,header{display:flex;align-items:center;gap:10px}
+#timeline{color:#adc7df;font:13px Consolas;gap:16px;margin-bottom:10px}
+#seek,#status{flex:1}
+#status{color:#9ac1dc;font-size:13px}
+button,select,input,textarea{font:inherit;color:inherit;accent-color:#62e6ed}
+input[type=range]{cursor:pointer;height:5px;margin:0}
+#volume{width:90px}
+svg{width:22px;height:22px;fill:currentColor;display:block}
+button,select,textarea,input:not([type=range]){border:1px solid #304761;background:#152943;border-radius:10px;padding:0 14px;height:42px}
+button,select{cursor:pointer;white-space:nowrap}
+button:hover,select:hover{background:#24496b}
+button:disabled{opacity:.5}
+.primary{color:#07213a;background:#73e9f2;border:0;font-weight:700;padding:0 22px}
+.primary:hover{background:#a2faff}
+#next,#full,.close{background:transparent;border:none;padding:6px}
+.close{font-size:24px}
+dialog{width:min(460px,95vw);color:inherit;border-radius:18px;background:#0c1a32;border:1px solid #284466;padding:22px 26px;max-height:94dvh}
+dialog::backdrop{background:#01071c9c;backdrop-filter:blur(6px)}
+header{font-size:21px;font-weight:700;justify-content:space-between}
+dialog label{display:block;margin-top:14px;color:#cbe5ff}
+[hidden]{display:none!important}
+dialog label>*:not(span){width:100%;margin-top:6px}
+dialog textarea{padding:10px;height:80px}
+dialog input[type=file]{padding:7px}
+p,ol,output{line-height:1.7;font-size:14px;color:#afd0e8}
+output{display:block;color:#83eff8;margin-top:8px}
+#tracks .row{margin-top:12px}
+#tracks .row span{color:#ffe6b9;font-size:14px}
+dialog .row button{height:34px;font-size:14px}
+dialog .row b{flex:1;overflow-wrap:anywhere}
+#message{position:fixed;top:10%;padding:12px 20px;background:#112842;border-radius:12px}
+@media(max-width:1060px){.row{flex-wrap:wrap;gap:6px}#controls{height:auto}main{width:100%}button,select,.primary{padding:0 9px;font-size:14px}#status{display:none}}

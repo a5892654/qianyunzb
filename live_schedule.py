@@ -10,8 +10,8 @@ _CLOCK = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d\Z")
 _COVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 
 GAME_NAMES = {"demontower": "恶魔之塔 Zero", "stardew": "星露谷物语", "sts2": "杀戮尖塔 2",
-              "wage": "上班摸鱼", "climb": "大肥鱼爬出海"}
-PROGRAM_GAMES = {"wage", "climb"}
+              "wage": "上班摸鱼", "climb": "大肥鱼爬出海", "concert": "大肥鱼唱歌"}
+PROGRAM_GAMES = {"wage", "climb", "concert"}
 
 
 def _minutes(hhmm: str) -> int:
@@ -307,7 +307,8 @@ class DailyBroadcastSchedule:
 
     async def _source_names(self, data):
         if (getattr(self.app, "_is_wage", lambda: False)()
-                or getattr(self.app, "_is_climb", lambda: False)()):
+                or getattr(self.app, "_is_climb", lambda: False)()
+                or getattr(self.app, "_is_concert", lambda: False)()):
             audio = data.get("audio_device")
             capture = self.app.broadcast.capture
             if (type(audio) is not int or not capture.previewing or capture.program is None
@@ -600,7 +601,7 @@ class DailyBroadcastSchedule:
         current = str((self.app.cfg.get("game") or {}).get("active", "demontower"))
         if game == current:
             return False
-        if self._climb_running() or getattr(getattr(self.app, "dt", None), "running", False):
+        if current == "concert" or self._climb_running() or getattr(getattr(self.app, "dt", None), "running", False):
             await self.app.stop_dt()
         self.app.cfg.setdefault("game", {})["active"] = game
         config.save(self.app.cfg)
@@ -647,6 +648,8 @@ class DailyBroadcastSchedule:
 
     def _plan_audio(self, data):
         audios = data.get("audio") or []
+        if getattr(self.app, "_is_concert", lambda: False)() and audios:
+            return data.get("default_audio")
         name = str(self.settings.get("audio_name") or "")
         matches = [a for a in audios if a.get("name") == name] if name else []
         if len(matches) == 1:
@@ -880,6 +883,9 @@ class DailyBroadcastSchedule:
         return None
 
     async def _stop_autoplay(self):
+        if getattr(self.app, "_is_concert", lambda: False)():
+            self.app.concert.transport(False)
+            return
         if not (getattr(self.app, "dt", None) or getattr(self.app, "dt_task", None) or self._climb_running()):
             return
         try:
@@ -905,6 +911,8 @@ class DailyBroadcastSchedule:
                 room_id = int(info.get("room_id") or 0)
                 live = int(info.get("live_status") or 0) == 1 and bool(room_id)
         if farewell and live:
+            if getattr(self.app, "_is_concert", lambda: False)():
+                self.app.concert.transport(False)
             error = await self._say_farewell(farewell, stop_on_farewell_error)
             if error:
                 return error

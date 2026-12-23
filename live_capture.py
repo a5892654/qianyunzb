@@ -7,6 +7,8 @@ import os
 import queue
 import re
 import socket
+import shutil
+import sys
 import subprocess
 import threading
 import time
@@ -34,7 +36,20 @@ import logging
 
 log = logging.getLogger("live_capture")
 
-FFMPEG_PATH = r"C:/rg/ffmpeg.exe"
+def find_encoder():
+    base = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+    local = base / "ffmpeg-path.txt"
+    configured = os.getenv("QIANYIN_FFMPEG")
+    if not configured and local.is_file():
+        configured = local.read_text(encoding="utf-8-sig").strip()
+    if configured:
+        return configured
+    if Path("C:/rg/ffmpeg.exe").is_file():
+        return "C:/rg/ffmpeg.exe"
+    return shutil.which("ffmpeg") or ""
+
+
+FFMPEG_PATH = find_encoder()
 # 直播姬画布默认 1920x1080；我们只出 720p 的话它还得再放大一次，等于糊上加糊。
 OUT_W, OUT_H, FPS = 1920, 1080, 30
 # 预览/源画面走 MJPEG，q70 的块状糊在 1080p 全屏后很明显；这里每帧只多 1ms 左右。
@@ -951,7 +966,7 @@ class WindowStreamCapture:
                "-thread_queue_size", "8", "-f", "rawvideo",
                "-pixel_format", "bgra", "-video_size", f"{OUT_W}x{OUT_H}",
                "-framerate", str(FPS), "-i", "pipe:0",
-               "-thread_queue_size", "64", "-f", "s16le",
+               "-thread_queue_size", "64", "-probesize", "32", "-analyzeduration", "0", "-f", "s16le",
                "-ar", str(self._audio_rate), "-ac", str(self._audio_ch),
                "-i", f"tcp://127.0.0.1:{port}",
                "-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll",
@@ -1041,7 +1056,7 @@ class WindowStreamCapture:
             if conn is None:
                 return
             self._conn = conn
-            conn.settimeout(0.5)
+            conn.settimeout(5)
             while not self._stop_evt.is_set() and self._proc:
                 try:
                     data = self._audio_q.get(timeout=0.2)
@@ -1049,7 +1064,9 @@ class WindowStreamCapture:
                     continue
                 try:
                     conn.sendall(data)
-                except OSError:
+                except OSError as exc:
+                    if not self._stop_evt.is_set():
+                        self._fail(_safe(f"音频连接中断: {exc}"))
                     break
         except Exception as exc:
             self._fail(_safe(f"音频管道异常: {exc}"))

@@ -88,7 +88,8 @@ def _decode_raw(raw: bytes) -> np.ndarray:
 class Live2DOverlay:
     """后台线程把 Live2D 渲染成 RGBA 帧；调用方只取最新一帧。"""
 
-    def __init__(self, render_settings=None) -> None:
+    def __init__(self, render_settings=None, *, concert=False) -> None:
+        self.concert = concert
         self._render_settings = render_settings
         self._lock = threading.Lock()
         self._frame: np.ndarray | None = None
@@ -257,7 +258,7 @@ class Live2DOverlay:
                 "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
                 "--disable-renderer-backgrounding",
                 "--disable-features=CalculateNativeWinOcclusion,Translate",
-                "--mute-audio"]
+                "--autoplay-policy=no-user-gesture-required" if self.concert else "--mute-audio"]
         if mode == "no-sandbox":
             args.append("--no-sandbox")
         args.append("about:blank")
@@ -293,7 +294,7 @@ class Live2DOverlay:
 
     async def _receive_frames(self, request):
         from aiohttp import web, WSMsgType
-        ws = web.WebSocketResponse(max_msg_size=32 * 1024 * 1024, heartbeat=10)
+        ws = web.WebSocketResponse(max_msg_size=32 * 1024 * 1024, heartbeat=10, compress=False)
         await ws.prepare(request)
         deadline = time.monotonic() + _MAX_EDGE_MS / 1000
         blank_since = None
@@ -301,11 +302,19 @@ class Live2DOverlay:
         try:
             while not self._stop.is_set():
                 started = time.monotonic()
-                await ws.send_json(self._render_settings() if self._render_settings else {})
+                if not self.concert:
+                    await ws.send_json(self._render_settings() if self._render_settings else {})
                 msg = await ws.receive(timeout=5)
                 if msg.type == WSMsgType.BINARY:
-                    self._transport = "raw"
-                    image = _decode_raw(msg.data)
+                    if self.concert:
+                        self._transport = "jpeg"
+                        bgr = cv2.imdecode(np.frombuffer(msg.data, np.uint8), cv2.IMREAD_COLOR)
+                        if bgr is None or bgr.shape != (1080, 1920, 3):
+                            raise OverlayError("歌房画面尺寸无效")
+                        image = cv2.cvtColor(bgr, cv2.COLOR_BGR2BGRA)
+                    else:
+                        self._transport = "raw"
+                        image = _decode_raw(msg.data)
                     if self._accept_frame(image, started):
                         blank_since = None
                     else:
@@ -322,6 +331,9 @@ class Live2DOverlay:
                     if not self._stop.is_set():
                         raise OverlayError("Live2D 原始帧通道已断开")
                     break
+                if self.concert:
+                    await ws.send_str("ok")
+                    continue
                 next_frame += _FRAME_INTERVAL_S
                 now = time.monotonic()
                 if next_frame < now - _FRAME_INTERVAL_S:
@@ -375,7 +387,7 @@ class Live2DOverlay:
     async def _capture_frames(self, ws_url: str) -> None:
         import aiohttp
 
-        width = height = self._viewport
+        width, height = (1920, 1080) if self.concert else (self._viewport, self._viewport)
         msg_id = 0
 
         async def command(ws, method: str, params: dict | None = None):

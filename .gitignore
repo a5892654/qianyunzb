@@ -59,3 +59,9 @@ live2d-models/DeepSeek免费公皮/psd/*.psd
 
 # Local verification outputs
 /outputs/
+
+/concert-library/
+!web/concert/*.ogg
+!web/vendor/three/build/
+!web/vendor/three/build/three.*.js
+/ffmpeg-path.txt

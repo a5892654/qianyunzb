@@ -421,7 +421,9 @@ class Brain:
                 if ev["type"] == "danmaku" and cfg.get("interaction", {}).get("enabled", True):
                     prompt += ("\n先回应观众具体说的内容，语气像正在和朋友聊天。合适时顺势追问一个相关的小问题，"
                                "让观众容易继续接话；不用每条都提问，也不要只顾着游戏解说。")
-                if context:
+                if context and ev.get("_concert"):
+                    prompt += "\n\n【深海歌房】" + context
+                elif context:
                     prompt += ("\n\n【当前直播游戏上下文，仅供参考】\n" + context
                                + "\n你就是正在打这局游戏的主播。优先回应上面的观众留言；"
                                "聊到游戏时结合当前局势，普通闲聊就自然接话，不要只继续解说游戏。")

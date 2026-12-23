@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>大肥鱼唱歌 · 深海歌房</title>
+<link rel="stylesheet" href="/static/concert/style.css">
+<script type="importmap">{"imports":{"three":"/static/vendor/three/build/three.module.min.js"}}</script>
+</head>
+<body>
+<main>
+  <div id="screen">
+    <canvas id="stage" width="1920" height="1080"></canvas>
+    <div id="load">正在点亮深海舞台…</div>
+    <iframe title="大肥鱼" id="singer" src="/live2d?overlay=1&concert=1"></iframe>
+  </div>
+  <section id="controls">
+    <div id="timeline"><span id="position">00:00</span><input aria-label="进度" type="range" id="seek" min="0" step=".1" value="0"><span id="duration">00:29</span></div>
+    <div class="row">
+      <button id="play" class="primary">▶　开唱</button>
+      <button id="next" aria-label="下一首" title="下一首"><svg viewBox="0 0 24 24"><path d="M5 5L16 12L5 19Z M17 5H19V19H17Z"/></svg></button>
+      <label class="volume" title="音量"><svg viewBox="0 0 24 24"><path d="M3 9H7L12 5V19L7 15H3Z"/><path d="M15 9Q18 12 15 15M18 6Q24 12 18 18" fill="none" stroke="currentColor" stroke-width="2"/></svg><input aria-label="音量" type="range" id="volume" min="0" max="1" step=".01" value=".65"></label>
+      <span id="status"></span>
+      <select id="theme" aria-label="灯光">
+        <option value="auto">自动律动</option><option value="blue">月光海</option><option value="pink">珊瑚霞</option><option value="green">极光湾</option>
+      </select>
+      <button id="cheer">✦ 应援</button>
+      <button id="songs">曲库与点唱</button>
+      <button id="create">＋ 制作歌曲</button>
+      <button id="full" title="全屏" aria-label="全屏"><svg viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" d="M4 10V4H10M14 4H20V10M20 14V20H14M10 20H4V14"/></svg></button>
+    </div>
+  </section>
+</main>
+<dialog id="library">
+  <header>曲库与点唱<button class="close" aria-label="关闭">×</button></header>
+  <div id="tracks"></div>
+  <p id="giftRules"></p>
+  <div class="row"><b>接下来</b><button id="clear">清空队列</button></div>
+  <ol id="queue"></ol>
+</dialog>
+<dialog id="editor">
+  <header>制作歌曲<button class="close" aria-label="关闭">×</button></header>
+  <form id="upload">
+    <label>制作方式<select name="kind" id="kind">
+      <option value="local">导入歌曲或人声</option>
+      <option value="voice-conversion">肥鱼 RVC · 清唱换声</option>
+      <option value="singing">肥鱼 SVS · 按谱演唱</option>
+    </select></label>
+    <label>歌名<input required name="title" maxlength="48" placeholder="按歌名匹配点歌礼物"></label>
+    <label><span id="sourceLabel">歌曲文件 · WAV / MP3 / FLAC / OGG</span><input name="source" type="file" required accept=".wav,.flac,.ogg,.mp3"></label>
+    <label id="lyrics" hidden>中文歌词<textarea name="lyrics" rows="3" maxlength="4096" placeholder="和旋律逐字对应"></textarea></label>
+    <label>伴奏（可选，与人声从零秒对齐）<input name="backing" type="file" accept=".wav,.flac,.ogg,.mp3"></label>
+    <p id="note">单独导入人声和伴奏时，口型只跟随人声。导入完整歌曲时，口型按混合音频估算。</p>
+    <button class="primary" id="submit">存入曲库</button>
+    <output id="result"></output>
+  </form>
+</dialog>
+<div id="message" role="alert" hidden></div>
+<script type="module" src="/static/concert/player.js"></script>
+</body>
+</html>

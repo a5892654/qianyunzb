@@ -21,6 +21,7 @@ class SpeechService:
     def __init__(self, args):
         self.args = args
         self.model = self.prompt = None
+        self.concert_prompt = None
         self.error = ""
         self.phase = "loading"
         self.executor = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-cuda")
@@ -125,9 +126,18 @@ class SpeechService:
             import torch
             try:
                 with torch.inference_mode():
+                    prompt = self.prompt
+                    if body.get("profile") == "concert":
+                        # Only this local reference can be selected by the song room.
+                        ref = ROOT / "concert-library" / "voice.wav"
+                        if self.concert_prompt is None and ref.is_file():
+                            self.concert_prompt = self.model.model.create_voice_clone_prompt(
+                                ref_audio=str(ref), x_vector_only_mode=True)
+                        if self.concert_prompt is not None:
+                            prompt = self.concert_prompt
                     stream = self.model.generate_voice_clone_streaming(
                         text=text.strip(), language=str(body.get("language") or self.args.language),
-                        voice_clone_prompt=self.prompt, xvec_only=True, chunk_size=self.args.chunk_size,
+                        voice_clone_prompt=prompt, xvec_only=True, chunk_size=self.args.chunk_size,
                         max_new_tokens=900)
                     try:
                         for audio, sr, timing in stream:

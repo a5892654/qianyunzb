@@ -167,7 +167,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
           <option value="stardew">星露谷物语</option>
           <option value="sts2">杀戮尖塔 2</option>
           <option value="wage">上班摸鱼 · 互动直播</option>
-          <option value="climb">大肥鱼爬出海</option>
+          <option value="climb">大肥鱼爬出海</option><option value="concert">大肥鱼唱歌</option>
           <option value="fatfish">大肥鱼吞噬天地</option>
         </select>
       </label>
@@ -277,7 +277,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
   </div>
   <div class="card">
     <div class="row">
-      <label class="f" style="max-width:260px">播放类型<select id="broadcastGameSelect" data-k="game.active"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼 · 互动直播</option><option value="climb">大肥鱼爬出海</option><option value="fatfish">大肥鱼吞噬天地</option></select></label>
+      <label class="f" style="max-width:260px">播放类型<select id="broadcastGameSelect" data-k="game.active"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼 · 互动直播</option><option value="climb">大肥鱼爬出海</option><option value="concert">大肥鱼唱歌</option><option value="fatfish">大肥鱼吞噬天地</option></select></label>
       <button class="btn b" id="broadcastDtStart" style="margin-top:18px">启动代打</button>
       <button class="btn" id="broadcastDtStop" style="margin-top:18px">暂停代打</button>
       <span class="hint" id="broadcastDtState" style="margin-top:18px">代打未启动</span>
@@ -285,6 +285,15 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
     <div class="hint" id="broadcastTitleHint">分区、标题和封面请在直播姬里改；千音不会自动修改直播间标题。</div>
     <div class="row" id="broadcastWindowRow"><label class="f">要直播的游戏窗口<select id="broadcastWindow"><option value="">请先启动游戏，再刷新窗口</option></select></label><button class="btn" id="broadcastLaunchGame" style="margin-top:18px">启动游戏</button><button class="btn" id="broadcastRefreshSources" style="margin-top:18px">刷新窗口</button></div>
     <div class="hint" id="broadcastProgramHint" style="display:none">上班摸鱼不需要游戏窗口：预览时由千音直接渲染工资条、WageSlave 代码窗口和工位画面，再叠加 Live2D 皮套。分区请在直播姬里选「虚拟主播 / 虚拟日常」。</div>
+    <div data-game="concert" style="display:none">
+      <div class="row">
+        <a href="/concert" class="btn b" target="_blank" rel="noopener">打开歌房 · 制作歌曲 ↗</a>
+        <label class="f">选曲<select id="concertTrack"></select></label>
+        <button class="btn" id="concertNext">下一首</button>
+        <label class="f">舞台灯光<select id="concertTheme"><option value="auto">随音乐变换</option><option value="blue">月光海</option><option value="pink">珊瑚霞</option><option value="green">极光湾</option></select></label>
+      </div>
+      <p class="hint">点击「预览画面和声音」自动开唱。请用系统默认输出设备，采集会包含其他系统声音。每首唱完有 20 秒自由互动，随后自动接唱。观众送歌单里对应的礼物即可点歌，每人最多排一首。演唱中回复弹幕、感谢满 10 元礼物或上舰时暂停，讲完续唱。</p>
+    </div>
     <div class="row" id="broadcastClimbRow" style="display:none"><a class="btn" href="/climb" target="_blank" rel="noopener">打开攀爬画面</a><button class="btn" id="broadcastClimbReset">从头开爬</button><span class="hint">出画后自动攀爬，也可在页面里模拟观众互动；「从头开爬」会清空当前进度、从旧船坞重新开始第一局。</span></div>
     <p class="hint" id="broadcastFatfishHint" style="display:none">先启动吞噬和解说，再选「大肥鱼吞噬天地」窗口采集。口播随千音的声音输出。</p>
     <div class="row" id="broadcastSharkSoundRow" style="display:none;margin-top:10px">
@@ -305,7 +314,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
     <div class="hint" id="planSummary">未设置。可以安排每天几点开播、几点结束、播哪段内容。</div>
   </div>
   <div class="card">
-    <h3>皮套上镜</h3>
+    <h3 id="overlayHeading">皮套上镜</h3>
     <div class="row">
       <label class="c"><input type="checkbox" data-k="live2d.overlay_in_broadcast">把 Live2D 皮套叠加到直播画面</label>
       <span style="flex:1"></span>
@@ -561,7 +570,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
           <option value="stardew">星露谷物语</option>
           <option value="sts2">杀戮尖塔 2</option>
           <option value="wage">上班摸鱼 · 互动直播</option>
-          <option value="climb">大肥鱼爬出海</option>
+          <option value="climb">大肥鱼爬出海</option><option value="concert">大肥鱼唱歌</option>
           <option value="fatfish">大肥鱼吞噬天地</option>
         </select>
       </label>
@@ -683,6 +692,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
       <label class="c"><input type="checkbox" data-k="climb.weather">动态天气（每 9–14 跳轮换：晴朗 / 顺风 / 逆风 / 阵风 / 雷雨 / 浓雾，高处会起暴风雪）</label>
       <label class="c"><input type="checkbox" data-k="climb.narrate">开场介绍、攀爬解说和互动语音</label>
     </div>
+    <div data-game="concert" style="display:none"><a href="/concert" class="btn" target="_blank" rel="noopener">打开大肥鱼歌房</a> 在「一键开播」预览后自动演唱。</div>
     <div data-game="fatfish" style="display:none">
       <label class="c"><input type="checkbox" data-k="fatfish.narrate">开场、赛况和观众道具的 AI 解说</label>
       <p class="hint">跟「大肥鱼爬出海」共用口播节奏。普通解说会给观众回复让路。</p>
@@ -915,6 +925,7 @@ pre.log{background:#0b0d12;border:1px solid var(--line);border-radius:8px;paddin
 <!-- ========== 点歌 ========== -->
 <section id="songs">
   <h2>点歌</h2>
+  <div class="card"><a href="/concert" class="btn b" target="_blank" rel="noopener">大肥鱼唱歌 · 打开歌房 ↗</a>　导入成品或制作 AI 人声，在「一键开播」选择「大肥鱼唱歌」。</div>
   <div class="card">
     <div class="row">
       <label class="c"><input type="checkbox" data-k="songs.enabled">启用点歌</label>
@@ -1253,7 +1264,7 @@ function isWageType(game) {
   return ((game ?? (CFG.game && CFG.game.active)) || '') === 'wage';
 }
 function isProgramType(game = CFG.game?.active) {
-  return game === 'wage' || game === 'climb';
+  return game === 'wage' || game === 'climb' || game === 'concert';
 }
 function renderSharkSound() {
   const enabled = CFG.wage?.boss_sfx_enabled !== false;
@@ -1267,7 +1278,7 @@ function renderGameSettings() {
   $$('[data-game]').forEach(el => { el.style.display = el.dataset.game === game ? '' : 'none'; });
   const title = $('#dtTitle');
   const titles = {stardew: '星露谷物语 · 自动托管', sts2: '杀戮尖塔 2 · 自动托管',
-                  wage: '上班摸鱼 · 互动直播', climb: '大肥鱼爬出海', fatfish: '大肥鱼吞噬天地'};
+                  wage: '上班摸鱼 · 互动直播', climb: '大肥鱼爬出海', concert: '大肥鱼唱歌', fatfish: '大肥鱼吞噬天地'};
   if (title) title.textContent = titles[game] || '恶魔之塔 Zero · 自动托管';
   const dashboard = $('#dtGameSelect');
   if (dashboard && document.activeElement !== dashboard) dashboard.value = game;
@@ -1277,6 +1288,7 @@ function renderGameSettings() {
   if (broadcast && document.activeElement !== broadcast) broadcast.value = game;
   const wage = game === 'wage';
   const program = isProgramType(game);
+  $('#overlayHeading').closest('.card').style.display = game === 'concert' ? 'none' : '';
   $('#broadcastClimbRow').style.display = game === 'climb' ? '' : 'none';
   $('#broadcastFatfishHint').style.display = game === 'fatfish' ? '' : 'none';
   $('#broadcastSharkSoundRow').style.display = wage ? '' : 'none';
@@ -1349,7 +1361,11 @@ function onField(el) {
   queueConfig(p, el.dataset.k === 'wage.boss_sfx_enabled' ? 0
     : /^(live2d|rice_counter)\.overlay_/.test(el.dataset.k) ? 120 : 500);
   if (el.dataset.k === 'wage.boss_sfx_enabled') flushConfig().catch(() => {});
-  if (el.dataset.k === 'game.active') { renderGameSettings(); setTimeout(pollDt, 800); }
+  if (el.dataset.k === 'game.active') {
+    renderGameSettings();
+    if(v==='concert')updateConcertControls();
+    flushConfig().then(pollDt).catch(()=>{});
+  }
   if (el.dataset.k === 'ai.backend') fillForm();
   if (el.dataset.k === 'wishlist.action') renderWishFields();
 }
@@ -1404,6 +1420,7 @@ function handle(m) {
   }
 }
 function setStatus(s) {
+  if (!s?.bili) return;
   const set = (id, v, cls) => { const e = $(id); e.textContent = v; e.className = 'v ' + (cls || ''); };
   set('#s_bili', s.bili, s.bili.startsWith('已连接') ? 'ok' : s.bili.startsWith('连接中') ? 'warn' : 'bad');
   set('#s_login', s.login, s.login === '未登录' ? 'warn' : 'ok');
@@ -1520,7 +1537,7 @@ $('#dtStart').onclick = () => dtAction(async () => {
   $('#dtHint').textContent = '正在启动游戏并恢复存档…';
   const r = await api('/api/dtgame/resume', {new_run: false});
   if (!r.ok) throw new Error(r.error || '代打启动失败');
-  toast(CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : r.already ? '代打已经在运行' : '已启动代打，等待语音就绪');
+  toast(CFG.game?.active === 'concert' ? '已开始演唱，请在开播页预览或打开歌房' : CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : r.already ? '代打已经在运行' : '已启动代打，等待语音就绪');
 });
 $('#dtStop').onclick = () => dtAction(async () => {
   const r = await api('/api/dtgame/stop', {});
@@ -1546,6 +1563,7 @@ async function pollDt() {
     const isSts2 = r.game_kind === 'sts2';
     const isWage = r.game_kind === 'wage';
     const isClimb = r.game_kind === 'climb';
+    const singing = r.game_kind === 'concert';
     const isFatfish = r.game_kind === 'fatfish';
     const office = r.wage?.office;
     if (isWage && office) {
@@ -1581,7 +1599,7 @@ async function pollDt() {
       arcade.textContent = bits.length ? bits.join(' · ')
         : '暂无进行中的挑战：发「摸鱼钓鱼 / 工位撸猫 / 冲咖啡 / 抽屉寻宝」开玩，再发「提竿 / 摸摸 / 加奶 / 加糖 / 加冰 / 加浓 / 抽屉1-3」参与，「摸鱼图鉴」查收集。';
     }
-    const isApiGame = isStardew || isSts2 || isWage || isClimb || isFatfish;
+    const isApiGame = isStardew || isSts2 || isWage || isClimb || singing || isFatfish;
     if (r.game_kind && CFG.game) CFG.game.active = r.game_kind;
     renderGameSettings();
     const scr = r.game && r.game.screen ? r.game.screen : '';
@@ -1596,10 +1614,10 @@ async function pollDt() {
         : (scr ? (names[scr] || scr) : (r.game_running ? '启动中' : '未启动')));
     $('#dtTurns').textContent = r.turns || 0;
 
-    $('#dtStart').textContent = isFatfish ? '启动吞噬和解说' : isWage ? '上班 / 开始摸鱼' : (isClimb ? '继续攀爬' : '启动 / 继续代打');
+    $('#dtStart').textContent = singing ? '开始演唱' : isFatfish ? '启动吞噬和解说' : isWage ? '上班 / 开始摸鱼' : (isClimb ? '继续攀爬' : '启动 / 继续代打');
     $('#dtStop').textContent = isWage ? '暂停摸鱼' : '暂停';
-    $('#dtLaunch').style.display = isWage || isClimb || isFatfish ? 'none' : '';
-    $('#dtStopGame').style.display = isWage || isClimb || isFatfish ? 'none' : '';
+    $('#dtLaunch').style.display = isWage || isClimb || singing || isFatfish ? 'none' : '';
+    $('#dtStopGame').style.display = isWage || isClimb || singing || isFatfish ? 'none' : '';
     $('#dtStart').disabled = dtBusy || (r.running && r.ready);
     $('#dtStop').disabled = dtBusy || !r.running;
     $('#dtLaunch').disabled = dtBusy || r.game_running;
@@ -1607,6 +1625,8 @@ async function pollDt() {
     if (dtBusy) return;
     if (dtError) {
       $('#dtHint').textContent = dtError;
+    } else if (singing) {
+      $('#dtHint').textContent = '到「一键开播」预览歌房，或打开歌房制作曲目。';
     } else if (isFatfish) {
       $('#dtHint').textContent = r.ai_status || r.why || (r.running
         ? '吞噬和解说已接入千音，正常弹幕和礼物可在游戏画面生效。'
@@ -1639,15 +1659,16 @@ async function pollDt() {
     const bStart = $('#broadcastDtStart'), bStop = $('#broadcastDtStop'), bState = $('#broadcastDtState');
     if (bStart) {
       bStart.disabled = broadcastDtBusy || (r.running && r.ready);
-      bStart.textContent = isFatfish ? '启动吞噬和解说' : isWage ? '开始摸鱼' : (isClimb ? '继续攀爬' : '启动代打');
+      bStart.textContent = singing ? '开始演唱' : isFatfish ? '启动吞噬和解说' : isWage ? '开始摸鱼' : (isClimb ? '继续攀爬' : '启动代打');
     }
     if (bStop) {
       bStop.disabled = broadcastDtBusy || !r.running;
-      bStop.textContent = isFatfish ? '暂停吞噬' : isWage ? '暂停摸鱼' : (isClimb ? '暂停攀爬' : '暂停代打');
+      bStop.textContent = singing ? '暂停演唱' : isFatfish ? '暂停吞噬' : isWage ? '暂停摸鱼' : (isClimb ? '暂停攀爬' : '暂停代打');
     }
     const bClimbReset = $('#broadcastClimbReset');
     if (bClimbReset) bClimbReset.disabled = broadcastDtBusy;
-    if (bState) bState.textContent = isFatfish ? (r.running ? '正在吞噬' : '吞噬未启动') : isClimb
+    if (singing) updateConcertControls();
+    if (bState) bState.textContent = singing ? (r.running ? '演唱中 · ' : '已暂停 · ') + r.game_text : isFatfish ? (r.running ? '正在吞噬' : '吞噬未启动') : isClimb
       ? (r.running ? r.game_text || '自动攀爬' : '攀爬已暂停')
       : r.running
       ? (isWage ? `节目运行中 · ${r.game_text || ''}` : (isApiGame ? `代打运行中 · ${r.game_text || ''}` : '代打运行中'))
@@ -2463,7 +2484,7 @@ async function refreshBroadcastSources() {
   const windows = r.windows.map(w => String(w.hwnd));
   $('#broadcastWindow').value = windows.includes(selectedWindow) ? selectedWindow : String(r.default_window || '');
   $('#broadcastAudio').innerHTML = r.audio.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('');
-  $('#broadcastAudio').value = r.audio.some(a => String(a.id) === selectedAudio) ? selectedAudio : String(r.default_audio ?? '');
+  $('#broadcastAudio').value = CFG.game?.active !== 'concert' && r.audio.some(a => String(a.id) === selectedAudio) ? selectedAudio : String(r.default_audio ?? '');
   if (r.error) { $('#broadcastError').textContent = r.error; toast(r.error); }
   const picked = r.windows.find(w => String(w.hwnd) === $('#broadcastWindow').value);
   if (picked && picked.minimized) $('#broadcastError').textContent = '所选游戏窗口已最小化，请先恢复游戏窗口再预览。';
@@ -2524,7 +2545,7 @@ $('#broadcastLaunchGame').onclick = () => broadcastAction(async () => {
 });
 $('#broadcastGameSelect').addEventListener('change', () => {
   $('#broadcastWindow').value = '';
-  if (!isProgramType()) setTimeout(() => refreshBroadcastSources().catch(() => {}), 900);
+  if (!isProgramType() || $('#broadcastGameSelect').value==='concert') setTimeout(() => refreshBroadcastSources().catch(() => {}), 900);
 });
 const wageOfficeFraming = $('#wageOfficeFraming');
 $('#wageSfxTest').onclick = async () => {
@@ -2609,16 +2630,45 @@ async function broadcastDtAction(fn) {
   }
 }
 $('#broadcastDtStart').onclick = () => broadcastDtAction(async () => {
+  if(CFG.game?.active === 'concert' && !(await api('/api/concert/state')).program){
+    const result = await api('/api/broadcast/preview', await ensureBroadcastSelection());
+    if (!result.ok) throw new Error(result.error);
+    return;
+  }
   const r = await api('/api/dtgame/resume', {new_run: false});
   if (!r.ok) throw new Error(r.error || '启动代打失败');
-  toast(CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : isWageType() ? (r.already ? '摸鱼节目已在运行' : '摸鱼节目已启动') : (r.already ? '代打已经在运行' : '已启动代打'));
+  toast(CFG.game?.active === 'concert' ? '已开始演唱，请在开播页预览或打开歌房' : CFG.game?.active === 'fatfish' ? '已请求启动吞噬和解说' : isWageType() ? (r.already ? '摸鱼节目已在运行' : '摸鱼节目已启动') : (r.already ? '代打已经在运行' : '已启动代打'));
   await refreshBroadcastSources().catch(() => {});
 });
 $('#broadcastDtStop').onclick = () => broadcastDtAction(async () => {
   const r = await api('/api/dtgame/stop', {});
   if (!r.ok) throw new Error(r.error || '暂停失败');
-  toast(isWageType() ? '已暂停摸鱼，工资与倒计时保留' : '已暂停代打，游戏与语音保留');
+  toast(CFG.game?.active === 'concert' ? '演唱已暂停' : isWageType() ? '已暂停摸鱼，工资与倒计时保留' : '已暂停代打，游戏与语音保留');
 });
+async function updateConcertControls(){
+  try {
+    const s = await api('/api/concert/state'), list = $('#concertTrack');
+    if(document.activeElement !== list){
+      if(list.options.length !== s.library.length) list.replaceChildren(...s.library.map(t => new Option(t.title, t.id)));
+      list.value = s.song.id;
+    }
+    if(document.activeElement !== $('#concertTheme')) $('#concertTheme').value = s.theme;
+    $('#concertNext').textContent = s.intermission ? '跳过互动' : '下一首';
+    if(s.intermission){
+      const phase = !s.requested_playing ? '互动已暂停' : s.intermission.seconds ? '自由互动 ' + s.intermission.seconds + ' 秒' : '说完开唱';
+      $('#broadcastDtState').textContent = phase + ' · 下一首《' + s.intermission.next.title + '》';
+    }
+  } catch(e){toast(e.message)}
+}
+function concertAction(data){
+  return broadcastDtAction(async () => {
+    const r=await api('/api/concert/control',data);
+    if(!r.ok) throw new Error(r.error);
+  });
+}
+$('#concertTheme').onchange = e => concertAction({action:'theme',value:e.target.value});
+$('#concertTrack').onchange = e => concertAction({action:'select',id:e.target.value});
+$('#concertNext').onclick = () => concertAction({action:'next'});
 $('#broadcastClimbReset').onclick = () => {
   if (!confirm('从头开爬？当前这一局的高度和进度会清零。')) return;
   broadcastDtAction(async () => {
@@ -2722,7 +2772,7 @@ async function pollBroadcast() {
     const health = $('#srcHealth'), raw = broadcastInfo.capture_size || [];
     const measured = broadcastInfo.previewing && Number.isFinite(broadcastInfo.render_fps);
     health.textContent = measured
-      ? `${broadcastInfo.program ? '节目帧' : '游戏更新'} ${broadcastInfo.capture_fps} · 源画面处理 ${broadcastInfo.render_fps} / ${broadcastInfo.fps} 帧/秒 · 平均处理 ${broadcastInfo.frame_process_ms} 毫秒`
+      ? `${broadcastInfo.program ? '节目帧' : '游戏更新'} ${broadcastInfo.concert_fps ?? broadcastInfo.capture_fps} · 源画面处理 ${broadcastInfo.render_fps} / ${broadcastInfo.fps} 帧/秒 · 平均处理 ${broadcastInfo.frame_process_ms} 毫秒`
         + (broadcastInfo.overlay && Number.isFinite(broadcastInfo.avatar_fps) ? ` · 皮套更新 ${broadcastInfo.avatar_fps} 帧/秒（读取 ${broadcastInfo.avatar_read_ms} 毫秒）` : '')
         + (raw.length === 2 ? ` · 原始采集 ${raw[0]}×${raw[1]}` : '')
         + (broadcastInfo.capture_age_ms > 2000 ? ` · ${broadcastInfo.program ? '节目' : '游戏'}已 ${(broadcastInfo.capture_age_ms / 1000).toFixed(1)} 秒未刷新（静止画面时正常）` : '')
@@ -2823,7 +2873,7 @@ $('#scheduleSave').onclick = () => saveSchedule();
 $('#scheduleDisable').onclick = () => saveSchedule(true);
 
 // ---------- 播放计划 ----------
-const PLAN_GAMES = {demontower: '恶魔之塔', stardew: '星露谷', sts2: '杀戮尖塔2', wage: '上班摸鱼', climb: '大肥鱼爬出海'};
+const PLAN_GAMES = {demontower: '恶魔之塔', stardew: '星露谷', sts2: '杀戮尖塔2', wage: '上班摸鱼', climb: '大肥鱼爬出海', concert: '大肥鱼唱歌'};
 function renderPlanSummary(r) {
   const plans = Array.isArray(r.plans) ? r.plans : [];
   const active = !!(r.plans_enabled && plans.length);
@@ -2866,7 +2916,7 @@ function planRow(plan = {}) {
   row.innerHTML = '<label class="c plan-enabled"><input type="checkbox" class="plan-enabled-input">启用</label>'
     + '<label class="f">开始时间<input type="time" class="plan-start" step="60"></label>'
     + '<label class="f">结束时间<input type="time" class="plan-stop" step="60"></label>'
-    + '<label class="f">播放类型<select class="plan-game"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼</option><option value="climb">大肥鱼爬出海</option></select></label>'
+    + '<label class="f">播放类型<select class="plan-game"><option value="demontower">恶魔之塔 Zero</option><option value="stardew">星露谷物语</option><option value="sts2">杀戮尖塔 2</option><option value="wage">上班摸鱼</option><option value="climb">大肥鱼爬出海</option><option value="concert">大肥鱼唱歌</option></select></label>'
     + '<button class="btn r sm plan-del" type="button">删除</button>'
     + '<label class="f plan-title">本次直播标题（留空=沿用直播间当前标题）<input class="plan-title-input" maxlength="60" placeholder="例如：大肥鱼爬出海｜今晚冲顶" autocomplete="off"></label>'
     + '<label class="f plan-music">开播歌单（留空=沿用「点歌」页记住的歌单）<input class="plan-playlist" list="planPlaylistOptions" placeholder="网易云歌单链接或 ID" autocomplete="off"></label>'

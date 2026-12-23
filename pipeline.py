@@ -9,6 +9,7 @@ import time
 import numpy as np
 
 import config
+from concert import GIFT_SONGS, LARGE_GIFT
 from brain import fill
 from live_context import rice_question
 from interaction import AudienceInteraction
@@ -100,6 +101,7 @@ class Pipeline:
         self._spoken_ids = set()
         self.pending_replies = set()
         self._interaction_task = None
+        self._next_concert_reply = 0
         self.interaction = AudienceInteraction(self)
         self.tasks = []
 
@@ -112,6 +114,10 @@ class Pipeline:
                                                          self._play_worker, self._watch_stream_engine)]
 
     # ---------- 事件入口 ----------
+    def _concert(self):
+        room = getattr(self.app, "concert", None)
+        return room if room and self.app._is_concert() else None
+
     def _display_name(self, name):
         f = self.cfg["filter"]
         name = (name or "").strip()
@@ -204,15 +210,17 @@ class Pipeline:
         ev["raw_name"] = ev.get("name", "")
         ev["name"] = self._display_name(ev.get("name"))
         room = ev.get("room_id") or getattr(self.app.bili, "room_id", None) or self.cfg.get("room_id")
+        concert = self._concert()
         if ev["type"] == "gift":
             # 记录送礼事实与是否开口感谢无关，暂停或关闭感谢时也能记住。
             self.supporters.record(room, ev)
-            self.app.songs.on_gift(ev)
+            if not concert:
+                self.app.songs.on_gift(ev)
         if ev["type"] == "enter":
             ev["_gift_supporter"] = bool(
                 not ev.get("test") and self.cfg["events"]["enter"].get("supporter_welcome", True)
                 and self.supporters.contains(room, ev.get("uid")))
-        if ev["type"] == "danmaku" and self.app.songs.on_danmaku(ev):
+        if not concert and ev["type"] == "danmaku" and self.app.songs.on_danmaku(ev):
             log.info("弹幕 %s：%s -> 点歌指令", ev.get("name"), ev.get("text", ""))
             self.app.push("event", {"type": "danmaku", "tname": "点歌", "desc": describe(ev), "skip": None,
                                     "test": bool(ev.get("test")), **badge(ev)})
@@ -222,6 +230,13 @@ class Pipeline:
             if rule:
                 ev["fixed_rule"] = dict(rule)
         reason = "已暂停" if self.paused else self._reject(ev)
+        if not reason and concert and concert.playing and not concert.interacting and ev["type"] == "danmaku":
+            now = time.monotonic()
+            if now < self._next_concert_reply and not ev.get("test"):
+                reason = "歌房回复间隔"
+            else:
+                self._next_concert_reply = now + 15
+                ev["expires_at"] = now + 30
         if ev["type"] == "danmaku":
             log.info("弹幕 %s：%s -> %s", ev.get("name"), ev.get("text", ""), reason or "进入回复队列")
         self.app.push("event", {"type": ev["type"], "tname": TYPE_NAMES.get(ev["type"], ev["type"]),
@@ -234,6 +249,16 @@ class Pipeline:
         ec = self.cfg["events"][t]
         win = float(ec.get("merge_window", 0) or 0)
         now = time.time()
+        if concert and t == "gift":
+            # Small combos can cross the threshold together. Never delay a large gift.
+            key = ("gift", ev.get("uid") or ev["raw_name"], ev.get("gift"))
+            pending = self.merging.get(key)
+            if ev.get("value",0) + (pending["ev"].get("value",0) if pending else 0) >= LARGE_GIFT:
+                if pending:
+                    merged = self.merging.pop(key)["ev"]
+                    ev["num"] = ev.get("num",1) + merged.get("num",1)
+                    ev["value"] = round(ev.get("value",0) + merged.get("value",0),2)
+                win = 0
         if t == "enter":
             if not ev.get("test"):
                 self._enter_times.append(time.monotonic())
@@ -322,6 +347,21 @@ class Pipeline:
             self.has_job.clear()
 
     def _enqueue(self, ev, text=None):
+        concert = self._concert()
+        if concert and ev["type"] in ("gift", "guard"):
+            name = ev.get("name") or "新朋友"
+            if ev["type"] == "guard":
+                text = f"欢迎{name}上船！谢谢你开通{ev.get('guard') or '舰长'}，接下来的歌唱给你听！"
+            elif ev.get("value",0) >= LARGE_GIFT:
+                text = f"谢谢{name}送来的{ev.get('num',1)}个{ev.get('gift') or '礼物'}！收到你的心意啦！"
+            elif concert.playing and not concert.interacting:
+                return None
+            if text:
+                ev.update(_priority=0, emotion="感谢")
+        if concert and concert.interacting and (ev["type"] == "danmaku" or
+                (ev["type"] == "gift" and ev.get("value",0) < LARGE_GIFT)):
+            # Don't let a backlog of casual replies interrupt the next song.
+            ev["intermission_only"] = True
         if ev["type"] == "gift":
             banner = getattr(self.app, "gift_banner", None)
             if banner is not None:
@@ -413,7 +453,13 @@ class Pipeline:
                                           for j in sorted(self.jobs, key=lambda j: (j["prio"], j["ts"]))]})
 
     # ---------- 工作线 ----------
-    def _during_farewell(self, item):
+    def _speech_blocked(self, item):
+        concert = self._concert()
+        if item.get("ev", item).get("intermission_only") and not (concert and concert.interacting):
+            return True
+        if (concert and concert.playing and not concert.interacting
+                and item["type"] not in ("manual", "farewell", "danmaku", "guard", "superchat", "gift")):
+            return True
         return (getattr(getattr(self.app, "schedule", None), "active_action", "") == "farewell"
                 and item["type"] != "farewell")
 
@@ -458,7 +504,7 @@ class Pipeline:
             if not self.jobs:
                 self.has_job.clear()
             self._push_queue()
-            if self._during_farewell(job) or self._expired(job["ev"]):
+            if self._speech_blocked(job) or self._expired(job["ev"]):
                 self._mark_done(job["id"])
                 continue
             max_wait = float(self.cfg["filter"].get("max_wait", 60))
@@ -494,6 +540,16 @@ class Pipeline:
                 else:
                     t0 = time.time()
                     context = dt.commentary_context() if dt and job["type"] in ("danmaku", "superchat") else ""
+                    concert = self._concert()
+                    if concert and job["type"] in ("danmaku","superchat"):
+                        title = concert.tracks[concert.current]["title"]
+                        available = {track["title"] for track in concert.tracks.values()}
+                        rules = "，".join(f"送{gift}点《{song}》" for gift,song in GIFT_SONGS.items() if song in available)
+                        job["ev"]["_concert"] = True
+                        phase = (f"刚唱完《{title}》，现在是歌间互动，和观众自由聊天，稍后唱下一首。"
+                                 if concert.interacting else f"正在演唱《{title}》，回复后会从原处继续唱。")
+                        context = (f"你是深海歌房的大肥鱼，{phase}用一两句口语简短回应。"
+                                   f"仅在被问到点歌时解释：{rules or '暂无可点歌曲'}。点歌无需关注，不要编造点歌结果。")
                     cfg, conversation = self.cfg, ""
                     if job["type"] in ("danmaku", "superchat"):
                         job["ev"]["_personal_reply"] = self.interaction.personal_reply(job["ev"])
@@ -522,7 +578,9 @@ class Pipeline:
             emotion = emotion or self.detect_emotion(text)
             item = {"id": job["id"], "type": job["type"], "text": text, "src": src, "emotion": emotion,
                     "desc": describe(job["ev"]) if job["text"] is None else ""}
-            if self._during_farewell(item):
+            if job["ev"].get("intermission_only"):
+                item["intermission_only"] = True
+            if self._speech_blocked(item):
                 self._mark_done(item["id"])
                 continue
             if job["type"] == "interaction":
@@ -552,7 +610,7 @@ class Pipeline:
             await self.tts_ready.wait()
             if item["id"] in self._spoken_ids:
                 continue
-            if self._during_farewell(item) or self._expired(item):
+            if self._speech_blocked(item) or self._expired(item):
                 self._mark_done(item["id"])
                 continue
             tts = self.cfg["tts"]
@@ -587,6 +645,8 @@ class Pipeline:
                 await asyncio.wait_for(ready.wait(), 60)
             except asyncio.TimeoutError:
                 pass
+        if item.get("intermission_only") and self._speech_blocked(item):
+            return
         from dtgame import ttsd
         a = self.cfg["audio"]
         text, dev, vol = item["text"], a.get("device", ""), float(a.get("volume", 80))
@@ -604,7 +664,8 @@ class Pipeline:
             begin = loop.run_in_executor(None, self.app.player.begin_stream, dev, vol,
                                          self.cfg["tts"].get("stream_buffer_seconds", 0.8))
             await asyncio.shield(begin)
-            stream = ttsd.synth_stream(text, self.cfg["tts"])
+            settings = self.cfg["tts"]
+            stream = ttsd.synth_stream(text, dict(settings, concert_voice=True) if self._concert() else settings)
             read_at = time.monotonic()
             async for pcm, r in stream:
                 now = time.monotonic()
@@ -758,6 +819,8 @@ class Pipeline:
                                 "env": envelope(pcm, item["sr"]) if pcm is not None else None,
                                 "dur": round(len(pcm) / item["sr"], 2) if pcm is not None else None})
         if pcm is not None:
+            if self._concert():
+                await asyncio.sleep(.12)  # Let the stage stop both tracks before PCM reaches the speaker.
             await loop.run_in_executor(None, self.app.player.play_blocking, pcm, item["sr"],
                                        a.get("device", ""), float(a.get("volume", 80)))
         else:
@@ -770,7 +833,7 @@ class Pipeline:
             await self.tts_ready.wait()
             if item["id"] in self._spoken_ids:
                 continue
-            if self._during_farewell(item) or self._expired(item):
+            if self._speech_blocked(item) or self._expired(item):
                 self._mark_done(item["id"])
                 continue
             if item["type"] == "interaction":
@@ -788,6 +851,8 @@ class Pipeline:
             clock = asyncio.create_task(self._voice_clock(item["id"]))
             try:
                 if self._stream_mode() and not item.get("audio_file"):
+                    if self._concert() and getattr(self.app, "engine_idle", False):
+                        await self.app.start_engine_for_live()
                     await self._play_stream(item, loop)
                 else:
                     await self._play_blocking(item, loop)

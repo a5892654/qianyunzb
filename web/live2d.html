@@ -37,6 +37,8 @@ addEventListener('error', e => {
 const qs = new URLSearchParams(location.search);
 if (qs.get('bg')) document.body.style.background = (qs.get('bg').startsWith('#') ? '' : '#') + qs.get('bg');
 // 作为直播画面的一部分时由软件叠加，气泡单独渲染会更清晰，这里不画
+const concertMode = qs.has('concert');
+const modelRoot = concertMode ? '/concert-model/' : '/l2d/model/';
 const OVERLAY_MODE = qs.get('overlay') === '1';
 // 同时兼容标准 Cubism 口型和使用 JawOpen 输入的 ARKit 公皮。
 const MOUTH_IDS = ['ParamMouthOpenY', 'PARAM_MOUTH_OPEN_Y', 'JawOpen'];
@@ -70,7 +72,7 @@ function renderLive2DFrame(view = {}) {
   const error = window.live2dOverlayState.error || errBox.textContent;
   if (error) return {error};
   if (app.renderer.gl?.isContextLost()) return {error: 'Live2D WebGL 渲染上下文丢失'};
-  if (!CFG?.enabled || !model) return {ready: false};
+  if (!CFG?.enabled || !model || !window.live2dOverlayState.ready) return {ready: false};
   office = view.office || null;
   // 先让模型按最终取景绘制，再读取 PNG，避免半身裁切损失一半像素。
   // 保留逻辑视口和模型配置，独立浏览器源与气泡位置不受影响。
@@ -88,7 +90,7 @@ function renderLive2DFrame(view = {}) {
   app.stage.position.set(-x * W / cw, -y * H / ch);
   try {
     if (OVERLAY_MODE) {
-      const now = performance.now();
+      const now = view.timeMs ?? performance.now();
       const elapsed = overlayUpdateAt ? Math.min(100, Math.max(0, now - overlayUpdateAt)) : 1000 / 30;
       overlayUpdateAt = now;
       model.update?.(elapsed);
@@ -190,7 +192,7 @@ window.__l2dDebugExpr = async (id) => {
 };
 
 async function fetchInfo() {
-  INFO = await fetch('/api/l2d/info').then(r => r.json());
+  INFO = await fetch('/api/l2d/info' + (concertMode ? '?concert=1' : '')).then(r => r.json());
   CFG = INFO.cfg;
 }
 
@@ -200,7 +202,7 @@ async function loadExpr(id) {
   if (!e) return null;
   const generation = assetGeneration;
   try {
-    const data = await fetch('/l2d/model/' + encodeURI(e.file)).then(r => r.json());
+    const data = await fetch(modelRoot + encodeURI(e.file)).then(r => r.json());
     if (generation !== assetGeneration) return null;
     exprData[id] = data;
   } catch { return null; }
@@ -222,6 +224,7 @@ function configureMaskBuffers(im) {
 }
 
 async function loadModel() {
+  window.live2dOverlayState.ready = false;
   errBox.textContent = '';
   delete window.live2dOverlayState.error;
   if (typingHandLayer) { app.stage.removeChild(typingHandLayer); typingHandLayer.destroy({children: true}); typingHandLayer = null; }
@@ -234,7 +237,7 @@ async function loadModel() {
   if (!CFG.enabled) return;
   if (INFO.error) { errBox.textContent = 'Live2D：' + INFO.error; return; }
   try {
-    model = await PIXI.live2d.Live2DModel.from('/l2d/model/auto.model3.json?t=' + Date.now(), {autoHitTest: false, autoFocus: false, autoUpdate: !OVERLAY_MODE});
+    model = await PIXI.live2d.Live2DModel.from(modelRoot + 'auto.model3.json?t=' + Date.now(), {autoHitTest: false, autoFocus: false, autoUpdate: !OVERLAY_MODE});
   } catch (e) { errBox.textContent = 'Live2D 模型加载失败：' + e; return; }
   const im = model.internalModel;
   configureMaskBuffers(im);
@@ -245,12 +248,12 @@ async function loadModel() {
   im.on('beforeModelUpdate', () => officeTyping(im.coreModel));
   defaultPartOpacities = im.coreModel?.getModel ? Array.from(im.coreModel.getModel().parts.opacities) : null;
   im.lipSync = false;
-  if (!CFG.blink) im.eyeBlink = undefined;
+  if (!CFG.blink || concertMode) im.eyeBlink = undefined;
   // 有些皮套没有在 model3 里声明 EyeBlink 分组，库自带的眨眼就完全不生效，这里兜底自己驱动。
   eyeBlinkFallback = false;
-  if (CFG.blink) {
+  if (CFG.blink && !concertMode) {
     try {
-      const mj = await fetch('/l2d/model/auto.model3.json').then(r => r.json());
+      const mj = await fetch(modelRoot + 'auto.model3.json').then(r => r.json());
       const g = (mj.Groups || []).find(x => String(x.Name || x.name || '').toLowerCase() === 'eyeblink');
       const ids = (g && (g.Ids || g.ids)) || [];
       if (!ids.length) { eyeBlinkFallback = true; im.eyeBlink = undefined; }
@@ -259,10 +262,12 @@ async function loadModel() {
   im.breath = {updateParameters: frame};
   baseW = model.width; baseH = model.height;
   app.stage.addChild(model);
-  setupTypingHandMirror(im);
+  if (concertMode) setupMicrophone(im);
+  else setupTypingHandMirror(im);
   overlayUpdateAt = 0;
   for (const id of CFG.base_expressions || []) if (await loadExpr(id)) active.push({id, w: 1, target: 1, base: true});
   layout();
+  window.live2dOverlayState.ready = true;
 }
 
 function layout() {
@@ -289,8 +294,18 @@ function mouthSeconds() {
 
 
 function frame(core, dt) {
-  const t = performance.now() / 1000;
+  const t = (concertMode && window.performancePose?.timeMs != null
+    ? window.performancePose.timeMs : performance.now()) / 1000;
   const params = CFG.parameter_map || {};
+  if (concertMode && window.performancePose?.face) {
+    // Apply tracking inputs before Cubism simulates the neck, bangs and shoulders.
+    const pose=window.performancePose;
+    for (const [id,value] of Object.entries(pose.face)) core.setParameterValueById(id,value);
+    mouth+=(pose.mouth-mouth)*(1-Math.exp(-dt*(pose.mouth>mouth?29:21)));
+    core.setParameterValueById('JawOpen',mouth);
+    core.setParameterValueById('ParamMouthOpenY',mouth);
+    return;
+  }
   if (CFG.breath) core.setParameterValueById(params.breath || 'ParamBreath', (Math.sin(t * 2 * Math.PI / 3.4) + 1) / 2);
   if (CFG.sway && !office) {
     core.addParameterValueById(params.angle_x || 'ParamAngleX', Math.sin(t * 2 * Math.PI / 6.5) * 4);
@@ -323,7 +338,7 @@ function frame(core, dt) {
   }
   active = active.filter(a => a.target > 0 || a.w > 0);
   if (CFG.lipsync) {
-    let v = 0;
+    let v = concertMode ? window.performancePose?.mouth || 0 : 0;
     if (env) { const i = Math.floor(mouthSeconds() * envFps); v = i < env.length ? env[i] : 0; }
     else if (fakeMouth) v = (Math.sin(t * 17) + 1) / 2 * 0.8;
     mouth += (Math.min(1, v * (CFG.lip_gain || 1)) - mouth) * Math.min(1, dt * 18);
@@ -398,6 +413,54 @@ function officeTyping(core) {
     RHand: .12 + .065 * right, RHand2: .25 + .07 * right,
   };
   for (const [id, value] of Object.entries(pose)) core.setParameterValueById(id, value, typingWeight);
+}
+
+// Use this skin's existing prop-holding hand. Keep the original finger art and
+// replace only the two grass meshes. The grip is measured after Cubism physics.
+function setupMicrophone(im) {
+  const core = im.coreModel, d = core.getModel().drawables;
+  const tips = [212, 213].map(id => d.ids.indexOf('ArtMesh' + id));
+  const lips = d.ids.indexOf('ArtMesh97');
+  if (tips.includes(-1)) throw Error('找不到大肥鱼握麦手型');
+  const prop = new Set(['ArtMesh216', 'ArtMesh217']);
+  const opacity = core.getDrawableOpacity.bind(core);
+  core.getDrawableOpacity = i => prop.has(d.ids[i]) ? 0 : opacity(i);
+  im.on('beforeModelUpdate', () => {
+    const {lift=0, nod=0, lean=0, arm=0, wrist=0, chin=0, reach=0, breath=0} = window.performancePose || {};
+    const progress=arm/.86, arc=Math.sin(Math.PI*progress);
+    const height=lift*(1-.105*reach+.006*chin-.055*breath);
+    const values = {
+      Movement1:1, Movement3:0, Param35:1, Param56:1, Param57:0, Param43:0,
+      Param36:.172-.069*height+.008*lean, Param39:.2+.03*height,
+      Param41:-.65-.154*height-.005*nod, Param42:-.43+.09*height-.016*lean,
+      // Movement2 crossfades the whole sleeve. Keep one palm throughout the arc.
+      Movement2:1, Param62:.034*progress-.074*arc, Param59:.476*progress+.14*arc,
+      Param60:arm, Param61:.15*arc+wrist-.46*Math.max(0,1-4*progress)
+    };
+    for (const [id,value] of Object.entries(values)) core.setParameterValueById(id,value);
+  });
+  const draw = im.draw.bind(im);
+  im.draw = gl => {
+    const matrix=im.drawingMatrix.clone();
+    matrix.c=-matrix.c; matrix.d=-matrix.d;
+    let left=Infinity, right=-Infinity, top=-Infinity, bottom=Infinity;
+    for(const i of tips) {
+      const v=d.vertexPositions[i];
+      for(let j=0;j<v.length;j+=2) {
+        const p=matrix.apply({x:v[j],y:v[j+1]});
+        left=Math.min(left,p.x);right=Math.max(right,p.x);
+        bottom=Math.min(bottom,p.y);top=Math.max(top,p.y);
+      }
+    }
+    let lipX=0;
+    if(lips>=0){
+      const v=d.vertexPositions[lips];
+      for(let j=0;j<v.length;j+=2)lipX+=matrix.apply({x:v[j],y:v[j+1]}).x;
+      lipX*=9/v.length;
+    }
+    window.micGrip={x:(left+right)*2.25-.048, y:4.5+(bottom+top)*2.25,lipX};
+    draw(gl);
+  };
 }
 
 function setupTypingHandMirror(im) {
@@ -676,7 +739,7 @@ function online(ok) {
 }
 setInterval(() => { if (!OVERLAY_MODE) online(!stopped && Date.now() - lastOk < 5000); }, 1000);
 addEventListener('resize', layout);
-onConfig().then(connect).catch(e => {
+onConfig().then(() => { if (!concertMode) connect(); }).catch(e => {
   errBox.textContent = 'Live2D 初始化失败：' + e;
   window.live2dOverlayState.error = errBox.textContent;
 });

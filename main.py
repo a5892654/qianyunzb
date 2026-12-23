@@ -48,6 +48,7 @@ from climb import (BONUS_EVENTS, Climb, FOLLOW_EFFECTS, GIFTS, GUARD_EFFECTS,
                    TITLE as CLIMB_TITLE, validate_settings as validate_climb_settings)
 from climb_web import bind_climb, climb_narrating, run_climb
 from live_climb import ClimbScene
+from concert import Concert, bind_concert
 from fatfish_web import FatfishSession, TITLE as FATFISH_TITLE, bind_fatfish, run_fatfish
 from wishlist import WishlistActions, validate_settings as validate_wishlist_settings
 
@@ -156,6 +157,7 @@ class App:
         self.wage_sfx = WageSfx(self)
         self.climb = Climb(lambda: self.cfg.get("climb", {}))
         self.climb_scene = ClimbScene(self.climb, config.WEB_DIR)
+        self.concert = Concert()
         self.fatfish = FatfishSession(self, config.BASE_DIR)
         self.gift_banner = GiftBanner()
         self.broadcast = Broadcast(self)
@@ -167,6 +169,9 @@ class App:
     # ---------- 推送到界面 ----------
     def push(self, kind, data):
         msg = {"kind": kind, "t": time.strftime("%H:%M:%S"), **data}
+        if kind in ("speak", "speak_env", "speak_pos", "speak_end") and getattr(self,"concert",None):
+            if self.concert.speech or (kind == "speak" and self._is_concert()):
+                self.concert.speech_event(kind, data)
         if kind in ("speak", "speak_end", "overlay_config", "bye"):
             subtitles = getattr(getattr(self, "broadcast", None), "source_subtitles", None)
             if subtitles is not None:
@@ -205,6 +210,8 @@ class App:
             climb.on_event(ev)
         if getattr(self, "fatfish", None) is not None:
             self.fatfish.on_live_event(ev)
+        if getattr(self, "concert", None) and self._is_concert() and self.concert.event(ev, self):
+            return
         self.pipe.on_event(ev)
 
     # ---------- 后台任务 ----------
@@ -314,7 +321,8 @@ class App:
         fatfish = getattr(self, "fatfish", None)
         if self.cfg["tts"].get("enabled", True) and (
                 (getattr(self, "climb", None) is not None and climb_narrating(self))
-                or (fatfish is not None and fatfish.narrating)):
+                or (fatfish is not None and fatfish.narrating)
+                or (getattr(self,"concert",None) and self._is_concert() and self.concert.playing)):
             self._engine_offline_since = None
             return ""
         if self._engine_offline_since is None:
@@ -368,6 +376,9 @@ class App:
     def _is_wage(self) -> bool:
         return self._active_game() == "wage"
 
+    def _is_concert(self):
+        return self._active_game() == "concert"
+
     def _is_climb(self) -> bool:
         return self._active_game() == "climb"
 
@@ -375,6 +386,8 @@ class App:
         return self._active_game() == "fatfish"
 
     def _game_name(self) -> str:
+        if self._is_concert():
+            return "大肥鱼唱歌"
         if self._is_fatfish():
             return FATFISH_TITLE
         if self._is_climb():
@@ -405,6 +418,8 @@ class App:
         return result
 
     def _game_cfg(self) -> dict:
+        if self._is_concert():
+            return {}
         if self._is_fatfish():
             return self.cfg.get("fatfish", {})
         if self._is_climb():
@@ -418,7 +433,7 @@ class App:
         return self.cfg.get("dtgame", {})
 
     def _autoplay_enabled(self) -> bool:
-        if self._is_climb() or self._is_fatfish():
+        if self._is_climb() or self._is_fatfish() or self._is_concert():
             return False
         if self._is_wage():
             return bool(self.cfg.get("wage", {}).get("enabled", True))
@@ -567,7 +582,7 @@ class App:
     def _game_alive(self) -> bool:
         if self._is_fatfish():
             return self.fatfish.connected
-        if self._is_wage() or self._is_climb():
+        if self._is_wage() or self._is_climb() or self._is_concert():
             return True
         if self._is_stardew():
             return self._stardew_alive()
@@ -579,7 +594,7 @@ class App:
         """托管前的体检：模型配好没有、游戏在不在。"""
         if self._is_fatfish():
             return (True, "") if self.fatfish.available else (False, "找不到大肥鱼吞噬天地的 dist 目录")
-        if self._is_wage() or self._is_climb():
+        if self._is_wage() or self._is_climb() or self._is_concert():
             return True, ""
         why = self._config_problem()
         if why:
@@ -612,6 +627,9 @@ class App:
 
     def start_dt(self, new_run: bool = False) -> dict:
         """只建 Player 并丢进事件循环，游戏启动/体检放到 async 那一侧做。"""
+        if self._is_concert():
+            self.concert.transport(True, 0 if new_run else None)
+            return {"ok": True}
         if self._is_fatfish():
             return self.open_fatfish(run=True, new_run=new_run)
         if self._is_climb():
@@ -799,6 +817,8 @@ class App:
         return {"ok": True, "already": connected}
 
     async def stop_dt(self) -> dict:
+        if getattr(self, "concert", None) and self._is_concert():
+            self.concert.transport(False)
         if getattr(self, "climb", None) is not None and self._is_climb():
             self.climb.set_auto(False)
         if getattr(self, "fatfish", None) is not None:
@@ -855,6 +875,8 @@ class App:
             return self.start_dt(new_run=new_run)
 
     async def resume_dt(self, new_run: bool = False) -> dict:
+        if self._is_concert():
+            return self.start_dt(new_run)
         asyncio.create_task(self._ensure_engine())
         if self._is_climb() or self._is_fatfish():
             return self.start_dt(new_run=new_run)
@@ -912,6 +934,8 @@ class App:
         游戏起不来是真开不了播（没画面可采）；代打起不来只警告，直播照常——
         模型没配好不该让观众看不到画面。
         """
+        if self._is_concert():
+            return {"ok": True, "launched": False}
         if self._is_fatfish():
             return await self.resume_dt()
         if self._is_climb():
@@ -940,6 +964,9 @@ class App:
 
         playlist 是播放计划那一段指定的歌单；为空时沿用点歌页记住的歌单。
         """
+        if getattr(self, "concert", None) and self._is_concert():
+            self.concert.transport(True)
+            return
         songs = getattr(self, "songs", None)
         if songs is None:
             return
@@ -1033,6 +1060,8 @@ def build_web(app: App):
         bind_climb(routes, app, page)
     if getattr(app, "fatfish", None) is not None:
         bind_fatfish(routes, app)
+    if getattr(app, "concert", None) is not None:
+        bind_concert(routes, app, page)
 
     @routes.get("/")
     async def index(_):
@@ -1089,9 +1118,10 @@ def build_web(app: App):
     async def live2d_page(_):
         return page("live2d.html")
 
+    @routes.get("/concert-model/{path:.*}")
     @routes.get("/l2d/model/{path:.*}")
     async def l2d_file(request):
-        l2d = app.cfg["live2d"]
+        l2d = app.concert.skin() if request.path.startswith("/concert-model/") else app.cfg["live2d"]
         rel = request.match_info["path"]
         if rel == "auto.model3.json":
             try:
@@ -1104,8 +1134,8 @@ def build_web(app: App):
         return web.FileResponse(full)
 
     @routes.get("/api/l2d/info")
-    async def l2d_info(_):
-        l2d = app.cfg["live2d"]
+    async def l2d_info(request):
+        l2d = app.concert.skin() if request.query.get("concert") else app.cfg["live2d"]
         try:
             exprs, motions = live2d.list_assets(l2d["model_dir"])
             err = "" if os.path.exists(os.path.join(l2d["model_dir"], l2d["model_file"])) else "找不到模型文件"
@@ -1243,7 +1273,7 @@ def build_web(app: App):
         if "game" in patch:
             game_patch = patch["game"]
             if (not isinstance(game_patch, dict) or set(game_patch) != {"active"}
-                    or game_patch["active"] not in ("demontower", "stardew", "sts2", "wage", "climb", "fatfish")):
+                    or game_patch["active"] not in ("demontower", "stardew", "sts2", "wage", "climb", "fatfish", "concert")):
                 return web.json_response({"ok": False, "error": "未知的播放类型"}, status=400)
             if game_patch["active"] != app._active_game():
                 broadcast = app.broadcast
@@ -1274,13 +1304,16 @@ def build_web(app: App):
         if getattr(app, "wage", None) is not None:
             app.wage.room_id = str(app.cfg.get("room_id") or "")
         if (app.cfg.get("game") or {}).get("active") != old_game:
+            if old_game == "concert":
+                app.concert.transport(False)
+                app.concert.clear_queue()
             if old_game == "climb":
                 app.climb.set_auto(False)
             await app.stop_dt()
             if app._is_climb():
                 app.climb.set_auto(True)
             message = f"已切换为{app._game_name()}"
-            if not app._is_climb():
+            if not app._is_climb() and not app._is_concert():
                 message += "，请重新启动托管"
             app.push("log", {"level": "info", "msg": message})
         style_changed = app.cfg.get("ai", {}).get("style") != old_style
@@ -1447,7 +1480,7 @@ def build_web(app: App):
     @routes.get("/api/broadcast/sources")
     async def broadcast_sources(_):
         data = await app.broadcast.sources()
-        if app._is_wage() or app._is_climb():
+        if app._is_wage() or app._is_climb() or app._is_concert():
             data["program"] = True
             return web.json_response(data)
         try:
@@ -2030,6 +2063,9 @@ def build_web(app: App):
             engine_ready = app.engine_ready.is_set()
         kind = app._active_game()
         connected = await asyncio.to_thread(app._game_alive)
+        if kind == "concert":
+            return web.json_response(dict(app="WhaleTalk", running=app.concert.playing, starting=False,
+                                     engine_ready=True, game_running=True, connected=True, game_kind=kind))
         fatfish = app.fatfish if kind == "fatfish" else None
         return web.json_response({
             "app": "WhaleTalk", "running": fatfish.playing if fatfish else bool(app.dt and app.dt.running),
@@ -2067,6 +2103,11 @@ def build_web(app: App):
             "game_name": app._game_name(),
             "auto_launch": bool(c.get("auto_launch", True)),
         }
+        if kind == "concert":
+            room = app.concert
+            info.update(running=room.playing, game_running=True, ready=True, why="",
+                        game_text=room.tracks[room.current]["title"], program=room.program)
+            return web.json_response(info)
         if kind == "climb":
             state = app.climb.snapshot()
             info.update(running=state["auto"], turns=state["turns"], game_running=True, ready=True, why="",
@@ -2142,7 +2183,7 @@ def build_web(app: App):
 
     @routes.post("/api/dtgame/stopgame")
     async def dt_stopgame(_):
-        if app._is_wage() or app._is_climb() or app._is_fatfish():
+        if app._is_wage() or app._is_climb() or app._is_concert() or app._is_fatfish():
             return web.json_response({"ok": True, "program": True})
         ok = app.game.stop()
         return web.json_response({"ok": ok})

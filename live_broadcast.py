@@ -70,7 +70,7 @@ class Broadcast:
         self.capture.source_subtitles = self.source_subtitles
         self.theme = StreamTheme(lambda: app.cfg.get("stream_theme", {}), lambda: song_snapshot(app))
         self.capture.theme_compositor = self.theme
-        self.capture.marquee_compositor = MarqueeBanner(lambda: app.cfg.get("marquee", {}))
+        self.capture.marquee_compositor = MarqueeBanner(lambda: {"enabled": False} if self._is_concert() else app.cfg.get("marquee", {}))
         if getattr(app, "rice", None) is not None:
             self.capture.rice_compositor = RiceCompositor(app.rice, lambda: app.cfg.get("rice_counter", {}))
         self.capture.banner_compositor = getattr(app, "gift_banner", None)
@@ -93,6 +93,7 @@ class Broadcast:
         self.source_owns_preview = False
         self.source_hidden = False
         self._program_kind = None
+        self.concert_renderer = None
 
     @property
     def source_open(self) -> bool:
@@ -114,7 +115,12 @@ class Broadcast:
         climb = getattr(self.app, "climb", None)
         return self._is_climb() and climb is not None and climb.watchers > 0
 
+    def _is_concert(self):
+        return getattr(self.app, "_is_concert", lambda: False)()
+
     def _avatar_enabled(self):
+        if self._is_concert():
+            return False
         l2d = self.app.cfg.get("live2d", {})
         return (l2d.get("enabled") and l2d.get("overlay_in_broadcast", True)
                 and (not self._is_climb() or self.app.cfg.get("climb", {}).get("avatar_enabled", True)))
@@ -380,10 +386,12 @@ class Broadcast:
             try:
                 program = self._program_source()
                 if program is not None:
-                    kind = "climb" if getattr(self.app, "_is_climb", lambda: False)() else "wage"
+                    kind = "concert" if self._is_concert() else ("climb" if self._is_climb() else "wage")
                     audio = self.program_audio(data)
                     if (self.capture.previewing and self.capture.program is not None
                             and self._program_kind == kind
+                            and (kind != "concert" or self.concert_renderer and self.concert_renderer.alive
+                                 and not self.capture.error)
                             and self.capture.audio_device == audio):
                         await self.prepare_overlay()
                         self.phase, self.error = "preview", ""
@@ -391,7 +399,25 @@ class Broadcast:
                     self.error = ""
                     if self.capture.previewing:
                         await asyncio.to_thread(self.capture.stop_preview)
+                    await self._close_concert()
+                    if kind == "concert":
+                        devices = await self.sources()
+                        if audio != devices.get("default_audio"):
+                            raise ValueError("歌房通过浏览器播放，请选择系统默认声音输出设备")
+                        self.concert_renderer = Live2DOverlay(concert=True)
+                        self.app.concert.program = True
+                        port = int(self.app.cfg.get("web_port", 8787))
+                        try:
+                            await asyncio.to_thread(self.concert_renderer.start,
+                                                    f"http://127.0.0.1:{port}/concert?program=1", 1080)
+                        except OverlayError as exc:
+                            raise CaptureError("唱歌舞台加载失败：" + str(exc)) from exc
                     await asyncio.to_thread(self.capture.start_program, program, audio)
+                    if kind == "concert":
+                        songs = self.app.songs
+                        if not songs.paused and (songs.current or songs.queue or songs.loop_playlist):
+                            songs.control("pause")
+                        self.app.concert.transport(True)
                     self._program_kind = kind
                     await self.prepare_overlay()
                     self.phase = "preview"
@@ -411,16 +437,28 @@ class Broadcast:
                 self.error = ""
                 if self.capture.previewing:
                     await asyncio.to_thread(self.capture.stop_preview)
+                await self._close_concert()
                 await asyncio.to_thread(self.capture.start_preview, hwnd, audio)
                 await self.prepare_overlay()
                 self.phase = "preview"
                 return {"ok": True}
             except (CaptureError, ValueError, OSError) as error:
+                if not self.capture.previewing:
+                    await self._close_concert()
                 self.error = str(error)
                 self.phase = "error"
                 return {"ok": False, "error": self.error}
 
+    async def _close_concert(self):
+        if self.concert_renderer is not None:
+            renderer, self.concert_renderer = self.concert_renderer, None
+            self.app.concert.transport(False)
+            self.app.concert.program = False
+            await asyncio.to_thread(renderer.stop)
+
     def _program_source(self):
+        if self._is_concert():
+            return lambda: self.concert_renderer.frame(max_age=2.5)
         if getattr(self.app, "_is_climb", lambda: False)():
             return self.app.climb_scene.frame
         if getattr(self.app, "_is_wage", lambda: False)():
@@ -434,6 +472,7 @@ class Broadcast:
             keep_source = (self.source_proc is not None and self.source_proc.poll() is None
                            and bool(self.source_hwnd))
             await asyncio.to_thread(self.capture.stop_preview, keep_source)
+            await self._close_concert()
             if not self._climb_viewing():
                 await asyncio.to_thread(self.stop_overlay)
                 self.overlay_error = ""
@@ -586,6 +625,8 @@ class Broadcast:
                     hwnd, audio = 0, self.program_audio(data)
                 else:
                     hwnd, audio = self.selection(data)
+                if self._is_concert() and (not self.concert_renderer or not self.concert_renderer.alive):
+                    raise ValueError("请先预览唱歌舞台")
                 if data.get("confirm") is not True:
                     raise ValueError("开播前需要确认公开直播")
                 if program is not None:
@@ -640,6 +681,8 @@ class Broadcast:
     async def stop(self):
         async with self.lock:
             self.phase = "stopping"
+            if self.concert_renderer is not None:
+                self.app.concert.transport(False)
             if self.watch_task and self.watch_task is not asyncio.current_task():
                 self.watch_task.cancel()
                 try:
@@ -673,11 +716,14 @@ class Broadcast:
         result = await self.stop()
         await self.stop_source(destroy=True)
         await asyncio.to_thread(self.capture.stop_preview)
+        await self._close_concert()
         await asyncio.to_thread(self.stop_overlay)
         return result
 
     def status(self):
         state = self.capture.snapshot()
+        if self.concert_renderer:
+            state["concert_fps"] = self.concert_renderer.snapshot()["avatar_fps"]
         if state.get("error") and not self.running:
             self.phase = "error"
         overlay = self.overlay
